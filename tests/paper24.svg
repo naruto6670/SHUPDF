@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 242" width="900" height="242" role="img" aria-label="A4 对折为两张 A5">
+<rect width="900" height="242" rx="14" fill="#edf4f6"/>
+<g stroke="#247677" stroke-width="2.5" fill="#fff">
+<rect x="110" y="31" width="255" height="180" rx="3"/>
+<path d="M237.5 31v180" stroke-dasharray="6 6"/>
+<rect x="505" y="31" width="127.5" height="180" rx="3" fill="#cee9e5"/>
+<rect x="663" y="31" width="127.5" height="180" rx="3"/>
+<path d="M405 121h62m-14-14 14 14-14 14" fill="none" stroke-width="4"/>
+</g>
+<g fill="#174d53" text-anchor="middle" font-family="Segoe UI,sans-serif" font-weight="600" font-size="26">
+<text x="174" y="131">A4</text><text x="569" y="131">A5</text><text x="727" y="131">A5</text>
+</g></svg>

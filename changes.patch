@@ -1,0 +1,3155 @@
+diff --git a/cmd/gen-settings.ts b/cmd/gen-settings.ts
+index 50245ff..5e70571 100644
+--- a/cmd/gen-settings.ts
++++ b/cmd/gen-settings.ts
+@@ -1710,9 +1710,9 @@ const globalPrefs: Field[] = [
+   field(
+     "ThumbnailsType",
+     Str,
+-    "legacy",
++    "full",
+     "how the home page thumbnail is made from a document's first page: legacy (the top of the page, " +
+-      "cropped to a 212x150 frame), full (the whole page, scaled to fit a 150x212 frame) or lastread " +
++      "cropped to an 848x600 frame), full (the whole page, scaled to fit a 600x848 frame) or lastread " +
+       "(like full, but of the page the document was last read at, updated when it is closed). Changing it " +
+       "re-creates the thumbnails of the files that still exist in a background process",
+   )
+diff --git a/cmd/pack-embedded-prebuild.cmd b/cmd/pack-embedded-prebuild.cmd
+index 2b613dc..995fd37 100644
+--- a/cmd/pack-embedded-prebuild.cmd
++++ b/cmd/pack-embedded-prebuild.cmd
+@@ -74,6 +74,11 @@ if exist "%WORK%\docs\" (
+ )
+ if not exist "%STAGING%\" mkdir "%STAGING%"
+ copy /y "%WORK%\translations.txt" "%STAGING%\translations.txt" >nul || exit /b 1
++if defined SHUPDF_CN_PACK (
++  copy /y "%SHUPDF_CN_PACK%" "%STAGING%\translations-cn.txt" >nul || exit /b 1
++) else (
++  if exist "%STAGING%\translations-cn.txt" del /q "%STAGING%\translations-cn.txt"
++)
+ if exist "%WORK%\scripts.js" (
+   copy /y "%WORK%\scripts.js" "%STAGING%\scripts.js" >nul || exit /b 1
+ ) else (
+diff --git a/src/Canvas.cpp b/src/Canvas.cpp
+index 1d002ab..d8d0bb1 100644
+--- a/src/Canvas.cpp
++++ b/src/Canvas.cpp
+@@ -2,6 +2,7 @@
+    License: GPLv3 */
+ 
+ #include "base/Base.h"
++#include "ShuWheel.h"
+ #include "base/WinDynCalls.h"
+ #include "gui/Dpi.h"
+ #include "base/File.h"
+@@ -11,6 +12,7 @@
+ #include "base/AutoWin.h"
+ #include "base/Http.h"
+ #include "base/Pixmap.h"
++#include "ShuDxgi.h"
+ #include "base/GdiPlusUtil.h"
+ #include "base/GuessFileType.h"
+ 
+@@ -24,6 +26,7 @@
+ 
+ #include "gui/UIModels.h"
+ #include "gui/Gfx.h"
++#include "ShuOverlay.h"
+ #include "gui/Layout.h"
+ #include "gui/PlatformFont.h"
+ #include "gui/win/WinGui.h"
+@@ -42,6 +45,7 @@
+ #include "Theme.h"
+ #include "AppSettings.h"
+ #include "RenderCache.h"
++#include "CachedObjects.h"
+ #include "ProgressUpdateUI.h"
+ #include "TextSelection.h"
+ #include "TextSearch.h"
+@@ -511,20 +515,30 @@ static void SmoothScrollFrameThread() {
+         while (gScrollFrameHwnd) {
+             auto t = TimeGet();
+             HRESULT hr = DwmFlush();
+-            if (FAILED(hr) || TimeSinceInMs(t) < 1) {
++            bool pacedTick = SUCCEEDED(hr) && TimeSinceInMs(t) >= 1;
++            if (!pacedTick) {
+                 // no composition, or it doesn't wait (the display is off)
+                 Sleep(10);
+             }
+             HWND hwnd = (HWND)gScrollFrameHwnd;
+             if (hwnd && !AtomicBoolSwap(&gScrollFramePending, true)) {
+-                PostMessageW(hwnd, kWmSmoothScrollFrame, 0, 0);
++                if (!PostMessageW(hwnd, kWmSmoothScrollFrame, pacedTick, 0)) {
++                    AtomicBoolSet(&gScrollFramePending, false);
++                }
+             }
+         }
+     }
+ }
+ 
++static constexpr auto kShuDevice = L"ShuDxgiDevice";
++static constexpr double kZoomMotionMs = 56.0;
++static ShuDxgi* ShuCanvasGpu(MainWindow* win) {
++    return (ShuDxgi*)GetPropW(win->hwndCanvas, kShuDevice);
++}
++
+ // the frames go on while the wheel animation or middle-click auto-scroll runs
+ static void StopScrollFramesIfIdle(MainWindow* win) {
++    if (auto* gpu = ShuCanvasGpu(win); gpu && gpu->motion.active && !win->isBeingClosed) return;
+     if (win->scrollAnimActive || win->mouseAction == MouseAction::Scrolling) {
+         return;
+     }
+@@ -580,9 +594,19 @@ static void AutoScrollStep(MainWindow* win, double dtMs) {
+     }
+ }
+ 
+-static void OnSmoothScrollFrame(MainWindow* win) {
++static thread_local HWND gShuPacedCanvas = nullptr;
++
++static void OnSmoothScrollFrame(MainWindow* win, bool fromDisplay = false) {
+     bool autoScroll = win->mouseAction == MouseAction::Scrolling;
+-    if (win->scrollAnimActive || autoScroll) {
++    auto* gpu = ShuCanvasGpu(win);
++    bool moving = gpu && gpu->motion.active;
++    if (moving) {
++        if (win->scrollAnimActive || autoScroll || !IsWindowVisible(win->hwndCanvas) ||
++            TimeSinceInMs(gpu->motion.start) >= kZoomMotionMs)
++            gpu->motion.active = false;
++        InvalidateRect(win->hwndCanvas, nullptr, FALSE);
++    }
++    if (win->scrollAnimActive || autoScroll || moving) {
+         double dtMs = TimeSinceInMs(win->scrollAnimLastTime);
+         win->scrollAnimLastTime = TimeGet();
+         if (autoScroll) {
+@@ -592,8 +616,20 @@ static void OnSmoothScrollFrame(MainWindow* win) {
+             // not on every step: it competes with painting
+             ReadAloudOnUserViewChanged(win);
+         }
++        // Let the next refresh queue one tick while this frame is being painted.
++        // Keep input ahead of it if a wheel or key event is already pending.
++        bool overlap = !HIWORD(GetQueueStatus(QS_INPUT));
++        if (overlap) {
++            AtomicBoolSet(&gScrollFramePending, false);
++        }
+         // WM_PAINT waits for all other messages, which can be a frame or more
++        HWND previous = gShuPacedCanvas;
++        gShuPacedCanvas = fromDisplay ? win->hwndCanvas : nullptr;
+         UpdateWindow(win->hwndCanvas);
++        gShuPacedCanvas = previous;
++        if (overlap) {
++            return;
++        }
+     } else {
+         StopScrollFramesIfIdle(win);
+     }
+@@ -778,7 +814,13 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
+     // what the same events do with SmoothScroll off (issue #5857). Step from
+     // the pending target instead, so they accumulate the same total distance.
+     if (useSmoothScroll && win->scrollAnimActive) {
+-        si.nPos = win->scrollTargetY;
++        if (gInMouseWheelScroll && isLineScroll && IsContinuous(ctrl->GetDisplayMode()) &&
++            ShuCancelTravel(si.nPos, win->scrollTargetY, msg == SB_LINEDOWN)) {
++            // Cancel even at the boundary, where the new clamped step may be zero.
++            StopSmoothScroll(win);
++        } else {
++            si.nPos = win->scrollTargetY;
++        }
+     }
+ 
+     int currPos = si.nPos;
+@@ -3214,7 +3256,447 @@ static void PaintMarginGaps(MainWindow* win, Gfx* gfx) {
+     }
+ }
+ 
+-static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
++static bool CanvasShouldShowKeyboardFocus(MainWindow* win);
++
++static bool ShuNeedsRawDC(MainWindow* win) {
++    auto* tab = win->CurrentTab();
++    return IsPlacingAnnotation(win) || IsContentEditOn(win) || win->annotationUnderCursor ||
++           (tab && tab->selectedAnnotation) || ShowPageGrid() || win->contextMenuHighlightPageNo > 0 || gShowImages ||
++           gSettings->showLinks || gShowFitContentArea || win->showPageBoxes || win->laserTrail ||
++           CanvasShouldShowKeyboardFocus(win);
++}
++
++static void PaintShuOverlays(MainWindow* win, HDC hdc, bool rendering, bool& shouldPaint, Gfx& gfx) {
++    auto* dm = win->AsFixed();
++    auto* curTab = win->CurrentTab();
++    Rect screen(Point(), dm->GetViewPort().Size());
++    bool isRtl = IsUIRtl();
++    WindowTab* tab = win->CurrentTab();
++    if (hdc) {
++        PaintAnnotationPlacement(win, hdc, dm);
++        PaintContentEditOverlay(win, hdc);
++        PaintHoveredAnnotationMark(win, hdc, dm);
++    }
++    RepositionAnnotationHoverOverlay(win);
++    RepositionAnnotationTextPopup(win);
++    RepositionAnnotEditToolbar(win);
++    RepositionFreeTextInPlaceEdit(win);
++    if (hdc) PaintCurrentEditAnnotationMark(tab, hdc, dm);
++    if (hdc && ShowPageGrid() && !win->InPresentation()) {
++        PaintPageGrid(dm, hdc);
++    }
++    // empty form fields, under find/selection so those stay visible
++    PaintFormFieldHighlights(win, &gfx);
++
++    // draw highlight rectangle around element under cursor during context menu
++    if (win->contextMenuHighlightPageNo > 0 && dm->PageVisible(win->contextMenuHighlightPageNo)) {
++        Vec<Rect> rects;
++        // a highlight's comment: its lines, padded like its hover marker
++        AnnotMarkRects(dm, win->contextMenuHighlightAnnot, rects);
++        if (len(rects) == 0) {
++            VecAppend(rects, dm->CvtToScreen(win->contextMenuHighlightPageNo, win->contextMenuHighlightRect));
++        }
++        Gdiplus::Graphics gs(hdc);
++        Gdiplus::Color col(128, 0, 100, 255);
++        Gdiplus::Pen pen(col, 2);
++        DrawMarkRects(gs, pen, rects);
++    }
++
++    // find-match highlighting and text selection are independent: paint both.
++    // (when a find match is the current selection it's cleared in GoToFindMatch
++    // so it isn't drawn twice; PaintAllFindMatches no-ops unless actively
++    // searching). Using "else if" here hid the normal selection highlight
++    // when all-match painting was on (issue #5737).
++    PaintAllFindMatches(win, &gfx);
++    if (win->showSelection) {
++        PaintSelection(win, &gfx);
++    }
++    // keep the floating selection toolbar aligned with the selection while
++    // scrolling/zooming; hides itself when the selection is gone or off-screen
++    UpdateSelectionToolbarPosition(win);
++
++    PaintReadAloudHighlight(win, &gfx);
++    ReadingBarPaint(win, &gfx);
++    PaintSignatureMarks(win, &gfx);
++    PaintMarginGaps(win, &gfx);
++    PaintMeasurement(win, &gfx);
++
++    if (win->fwdSearchMark.show) {
++        PaintForwardSearchMark(win, &gfx);
++    }
++    PaintFindFlash(win, &gfx);
++
++    PaintKeyboardLinkTargets(win, &gfx);
++    PaintKeyboardTextCaret(win, &gfx);
++    ProgressBarPaint(win, &gfx);
++
++    if (hdc && !rendering) {
++        DebugShowLinks(dm, hdc);
++        DebugShowFitContentArea(dm, hdc);
++        if (win->showPageBoxes) {
++            PaintPdfPageBoxes(dm, hdc);
++        }
++    }
++    if (TempStr msg = FolderLoadingMessageTemp(curTab)) {
++        PlatformFont* font = GetUserGuiFont(StrL("MS Shell Dlg"), DpiScale(14));
++        Size text = PlatformFontMeasureText(font, msg);
++        int pad = DpiScale(8);
++        int dx = std::min(screen.dx, text.dx + 2 * pad);
++        int dy = std::min(screen.dy, text.dy + 2 * pad);
++        Rect box((screen.dx - dx) / 2, (screen.dy - dy) / 2, dx, dy);
++        gfx.FillRect(box, ThemeMainWindowBackgroundColor());
++        Rect label = box;
++        label.Inflate(-std::min(pad, dx / 2), 0);
++        u32 flags = gfxTextCenter | gfxTextVCenter | gfxTextEllipsis | (isRtl ? gfxTextRtl : 0);
++        gfx.DrawText(msg, label, flags, font, ThemeWindowTextColor());
++        shouldPaint = true;
++    }
++    // on top of everything: the presenter is pointing at it
++    if (hdc) PaintLaserTrail(win, hdc);
++}
++
++// Layout and the render queue go directly to the requested zoom. Only the preview interpolates.
++static ShuDxgi::Motion ShuZoomOrigin(MainWindow* win, DisplayModel* dm) {
++    ShuDxgi::Motion m{};
++    static bool enabled = GetEnvironmentVariableW(L"SHUPDF_SMOOTH_ZOOM", nullptr, 0) > 0;
++    auto* gpu = ShuCanvasGpu(win);
++    if (!enabled || !gpu || !gpu->attached || gpu->disabled || !dm || !win->CurrentTab() ||
++        dm->GetDisplayMode() != DisplayMode::Continuous || !gSettings->smoothScroll || ShuNeedsRawDC(win) ||
++        win->showSelection || win->fwdSearchMark.show)
++        return m;
++    m.tab = win->CurrentTab()->lifetimeId;
++    m.first = std::max(1, dm->CurrentPageNo() - 5);
++    m.count = std::min(12, dm->PageCount() - m.first + 1);
++    auto& prior = gpu->motion;
++    for (int i = 0; i < m.count; i++) {
++        auto* pi = dm->GetPageInfo(m.first + i);
++        if (!pi) return {};
++        int j = m.first + i - prior.first;
++        bool resume = prior.active && prior.tab == m.tab && j >= 0 && j < prior.count;
++        m.from[i] = m.shown[i] = resume ? prior.shown[j] : pi->pageOnScreen;
++    }
++    return m;
++}
++
++static bool ShuDrawMotion(MainWindow* win, ShuDxgi* gpu, Rect screen) {
++    auto* dm = win->AsFixed();
++    auto& m = gpu->motion;
++    double t = (TimeSinceInMs(m.start) + 4.0) / kZoomMotionMs;
++    if (t >= 1 || !win->CurrentTab() || win->CurrentTab()->lifetimeId != m.tab || !(dm->GetViewPort() == m.view) ||
++        ShuNeedsRawDC(win) || win->showSelection || win->fwdSearchMark.show || m.first + m.count - 1 > dm->PageCount())
++        return false;
++    double left = (1.0 - t) * (1.0 - t);
++    auto mix = [left](int a, int b) { return (int)round(b + ((double)a - b) * left); };
++    bool drawn = false;
++    TilePosition tile(0, 0, 0);
++    for (int i = 0; i < m.count; ++i) {
++        int page = m.first + i;
++        auto* pi = dm->GetPageInfo(page);
++        if (!pi) return false;
++        Rect a = m.from[i], b = pi->pageOnScreen;
++        Rect r(mix(a.x, b.x), mix(a.y, b.y), mix(a.dx, b.dx), mix(a.dy, b.dy));
++        m.shown[i] = r;
++        Rect dst = screen.Intersect(r);
++        if (dst.IsEmpty()) continue;
++        if (a.IsEmpty() || b.IsEmpty() || pi->failedToRender || !pi->isShown || (i == 0 && page > 1) ||
++            (i == m.count - 1 && page < dm->PageCount()))
++            return false;
++        auto* e = gRenderCache->FindStandIn(dm, page, dm->PageRotation(page), &tile, r.Size());
++        if (!e) return false;
++        defer {
++            gRenderCache->DropCacheEntry(e);
++        };
++        auto* p = e->bitmap;
++        if (e->outOfDate || !p || !p->data) return false;
++        auto x = [&](int v) { return (int)round(((double)v - r.x) * p->width / r.dx); };
++        auto y = [&](int v) { return (int)round(((double)v - r.y) * p->height / r.dy); };
++        Rect src(x(dst.x), y(dst.y), x(dst.x + dst.dx) - x(dst.x), y(dst.y + dst.dy) - y(dst.y));
++        gpu->Draw(p, e->previewId, dst, src);
++        if (gpu->missed) return false;
++        // Preview bypasses Paint's normal tile cleanup. Only retire other resolutions
++        // once the exact whole page is usable, while FindStandIn still pins it.
++        unsigned bit = 1u << i;
++        if ((m.trimPages & bit) && dm->PageVisible(page) && e->zoom == dm->GetRenderZoom(page)) {
++            m.trimPages &= ~bit;
++            if (gRenderCache->GetTileRes(dm, page) == 0) {
++                TilePosition obsolete(0, (u16)-1, 0);
++                gRenderCache->FreePage(dm, page, &obsolete);
++            }
++        }
++        drawn = true;
++    }
++    return drawn;
++}
++
++static bool ShuPresent(MainWindow* win, Color bg, Color paper) {
++    auto hwnd = win->hwndCanvas;
++    auto* dm = win->AsFixed();
++    auto* gpu = (ShuDxgi*)GetPropW(hwnd, kShuDevice);
++    if (!gpu) {
++        gpu = new ShuDxgi();
++        gpu->hwnd = hwnd;
++        if (GetEnvironmentVariableW(L"SHUPDF_TRACE", nullptr, 0)) gpu->trace = new ShuTrace();
++        gpu->measure = GetEnvironmentVariableW(L"SHUPDF_MEASURE", nullptr, 0) > 0;
++        if (!SetPropW(hwnd, kShuDevice, gpu)) {
++            delete gpu;
++            return false;
++        }
++    }
++    if (gpu->disabled || gpu->busy || gShuDrawing) {
++        return false;
++    }
++    auto* trace = gpu->trace;
++    if (trace) trace->Start(GetTickCount64() < gpu->zoomUntil);
++    bool submitted = false;
++    bool drewOverlay = true;
++    gpu->busy = true;
++    defer {
++        if (trace) trace->Finish(submitted, drewOverlay);
++        gpu->busy = false;
++    };
++    Rect screen = HwndClientRect(hwnd);
++    if (screen.Size() != dm->GetViewPort().Size() || !gpu->Prepare(screen.Size())) {
++        return false;
++    }
++    auto color = [](Color c) { return D2D1::ColorF(GetRed(c) / 255.f, GetGreen(c) / 255.f, GetBlue(c) / 255.f); };
++    ID2D1SolidColorBrush* brush = nullptr;
++    if (FAILED(gpu->target->CreateSolidColorBrush(color(paper), &brush))) {
++        return gpu->Fail();
++    }
++    gpu->missed = false;
++    gpu->scaled = false;
++    gpu->latestReady = gpu->queueTicks = gpu->rasterTicks = gpu->uploadTicks = 0;
++    gpu->reused = 0;
++    if (trace) trace->Begin(gpu->device);
++    gpu->target->BeginDraw();
++    gpu->target->Clear(color(bg));
++    bool preview = gpu->motion.active && ShuDrawMotion(win, gpu, screen);
++    if (gpu->motion.active && !preview) {
++        gpu->motion.active = false;
++        gpu->missed = false;
++        gpu->target->Clear(color(bg));
++    }
++    gpu->scaled = preview;
++    bool visible = preview;
++    for (int page = 1; !preview && page <= dm->PageCount(); ++page) {
++        auto* pi = dm->GetPageInfo(page);
++        if (!pi || !pi->isShown || pi->visibleRatio <= 0) {
++            continue;
++        }
++        if (pi->failedToRender || !dm->ShouldCacheRendering(page)) {
++            gpu->missed = true;
++            break;
++        }
++        Rect bounds = pi->pageOnScreen.Intersect(screen);
++        gpu->target->FillRectangle(ShuDxgi::Box(bounds), brush);
++        bool stale = false;
++        gShuDrawing = gpu;
++        int delay = gRenderCache->Paint((HDC) nullptr, bounds, dm, page, pi, &stale);
++        gShuDrawing = nullptr;
++        if (delay != 0 || stale || gpu->missed) {
++            gpu->missed = true;
++            break;
++        }
++        visible = true;
++    }
++    brush->Release();
++    auto endResult = gpu->target->EndDraw();
++    if (trace) trace->End();
++    if (FAILED(endResult)) {
++        return gpu->Fail();
++    }
++    if (gpu->missed || !visible) {
++        ++gpu->retries;
++        gpu->Stats();
++        return false;
++    }
++    static bool eager = GetEnvironmentVariableW(L"SHUPDF_EAGER", nullptr, 0) > 0;
++    ShuOverlay overlay(gpu);
++    if ((eager || ShuNeedsRawDC(win)) && !overlay.Bind()) {
++        return gpu->Fail();
++    }
++    bool painted = true;
++    if (!preview) PaintShuOverlays(win, overlay.hdc, false, painted, overlay);
++    drewOverlay = overlay.hdc != nullptr;
++    if (drewOverlay) DrawCanvasKeyboardFocusIfNeeded(win, overlay.hdc);
++    if (trace && trace->count < 4096) {
++        auto& t = trace->rows[trace->count].t;
++        t[3] = t[2] + overlay.wait;
++        trace->Mark(4);
++    }
++    if (!overlay.Release()) {
++        return gpu->Fail();
++    }
++    if (trace) trace->Mark(5);
++    static bool paced = GetEnvironmentVariableW(L"SHUPDF_PACED", nullptr, 0) > 0;
++    // Only the DwmFlush-driven animation callback has already waited for refresh.
++    bool immediate = paced && gShuPacedCanvas == hwnd;
++    if (gpu->flip && gpu->measure && GetPropW(hwnd, L"ShuTestFailPresent")) return gpu->Fail();
++    i64 presentStart = gpu->awaitingExact ? ShuTrace::Now() : 0;
++    HRESULT hr = gpu->chain->Present(immediate ? 0 : 1, 0);
++    if (trace) trace->Mark(6);
++    if (FAILED(hr)) {
++        return gpu->Fail();
++    }
++    if (hr != S_OK) {
++        return false;
++    }
++    if (!gpu->ShowLayer(true)) return false;
++    if (preview && gpu->measure) SetPropW(hwnd, L"ShuMotionFrames", (HANDLE)(UINT_PTR)++gpu->motionFrames);
++    if (gpu->awaitingExact && !gpu->scaled) {
++        i64 done = ShuTrace::Now();
++        SetPropW(hwnd, L"ShuQueue", (HANDLE)(UINT_PTR)gpu->queueTicks);
++        SetPropW(hwnd, L"ShuRaster", (HANDLE)(UINT_PTR)gpu->rasterTicks);
++        SetPropW(hwnd, L"ShuUpload", (HANDLE)(UINT_PTR)gpu->uploadTicks);
++        SetPropW(hwnd, L"ShuSubmit", (HANDLE)(UINT_PTR)(done - presentStart));
++        SetPropW(hwnd, L"ShuReused", (HANDLE)(UINT_PTR)gpu->reused);
++        SetPropW(hwnd, L"ShuExactQpc", (HANDLE)(UINT_PTR)done);
++        gpu->awaitingExact = false;
++    }
++    submitted = true;
++    ++gpu->frames;
++    gpu->Stats();
++    return true;
++}
++
++// Keep only metadata while idle. On an adjacent spread change, the existing
++// canvas buffer still holds the previous spread until DrawDocument runs.
++static constexpr UINT_PTR kBookTimer = 0x5342;
++static constexpr auto kBookProp = L"ShuBookTurn";
++
++static bool IsBookSpread(DisplayModel* dm) {
++    return dm && dm->GetDisplayMode() == DisplayMode::Facing && dm->GetZoomVirtual() == kZoomFitPage &&
++           dm->bookPageTurns && !dm->StepsOnePage() && dm->GetLayoutColumns() == 2;
++}
++
++struct BookTurn {
++    HWND hwnd;
++    DisplayModel* model = nullptr;
++    DoubleBuffer* buffer = nullptr;
++    DoubleBuffer* old = nullptr;
++    DoubleBuffer* frame = nullptr;
++    Rect viewport;
++    int row = 0;
++    int half = 0;
++    bool forward = false;
++    bool ready = false;
++    u64 pending = 0;
++    u64 start = 0;
++
++    explicit BookTurn(HWND h) : hwnd(h) {}
++
++    void Stop() {
++        KillTimer(hwnd, kBookTimer);
++        delete old;
++        delete frame;
++        old = frame = nullptr;
++        start = pending = 0;
++    }
++
++    ~BookTurn() { Stop(); }
++
++    void Before(MainWindow* win, DisplayModel* dm) {
++        Rect rc = HwndClientRect(hwnd);
++        int next = dm->FirstPageInRow(dm->CurrentPageNo());
++        bool same = model == dm && buffer == win->buffer && viewport.Size() == rc.Size();
++        if (same && next == row) {
++            return;
++        }
++        Stop();
++        BOOL animate = TRUE;
++        PageInfo* pi = dm->GetPageInfo(next);
++        // A landscape scan can occupy an entire spread on its own.
++        bool adjacent = same && dm->LastPageInRow(std::min(row, next)) + 1 == std::max(row, next);
++        if (adjacent && ready && pi && rc.dx > 100 && rc.dy > 100 && (i64)rc.dx * rc.dy <= 9000000 &&
++            win->buffer->hdcBuffer && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate) {
++            half = dm->GetEngine()->isImageCollection ? rc.dx / 2 : std::min(rc.dx / 2, pi->pageOnScreen.dx + 2);
++            forward = (next > row) != dm->GetDisplayR2L();
++            old = new DoubleBuffer(hwnd, rc);
++            frame = new DoubleBuffer(hwnd, rc);
++            if (half > 10 && old->hdcBuffer && frame->hdcBuffer &&
++                BitBlt(old->GetDC(), 0, 0, rc.dx, rc.dy, buffer->GetDC(), 0, 0, SRCCOPY) &&
++                SetTimer(hwnd, kBookTimer, 15, nullptr)) {
++                pending = GetTickCount64();
++            } else {
++                Stop();
++            }
++        }
++        model = dm;
++        buffer = win->buffer;
++        viewport = rc;
++        row = next;
++        ready = false;
++    }
++
++    bool Paint(HDC out, bool complete) {
++        ready = complete;
++        if (!old) {
++            return false;
++        }
++        u64 now = GetTickCount64();
++        if (!complete && !start && now - pending < 220) {
++            old->Flush(out);
++            return true;
++        }
++        if (!start) {
++            start = now;
++        }
++        if (!complete || now - start >= 230) {
++            Stop();
++            return false;
++        }
++        float t = (float)(now - start) / 230.f;
++        float angle = 3.14159265f * t * t * (3.f - 2.f * t);
++        float lift = sinf(angle);
++        int spine = viewport.dx / 2;
++        int height = viewport.dy;
++        HDC dst = frame->GetDC();
++        HDC src = buffer->GetDC();
++        BitBlt(dst, 0, 0, viewport.dx, height, src, 0, 0, SRCCOPY);
++        int fixedX = forward ? 0 : spine;
++        BitBlt(dst, fixedX, 0, forward ? spine : viewport.dx - spine, height, old->GetDC(), fixedX, 0, SRCCOPY);
++
++        // The front belongs to the old spread, the reverse to the new one.
++        // Project narrow strips around the spine, bowing the free edge.
++        bool front = t < .5f;
++        bool right = front == forward;
++        int width = (int)roundf((float)half * fabsf(cosf(angle)));
++        HDC leaf = front ? old->GetDC() : src;
++        int edge = spine + (right ? width : -width);
++        int shadow = 1 + (int)(lift * (float)half * .09f);
++        {
++            Gdiplus::Graphics g(dst);
++            Gdiplus::Point a(edge, 0), b(edge + (right ? shadow : -shadow), 0);
++            Gdiplus::LinearGradientBrush shade(a, b, Gdiplus::Color((BYTE)(85.f * lift), 0, 0, 0),
++                                               Gdiplus::Color(0, 0, 0, 0));
++            g.FillRectangle(&shade, std::min(a.X, b.X), 0, shadow, height);
++        }
++        int count = std::min(64, width);
++        for (int i = 0; i < count; ++i) {
++            int x0 = width * i / count, x1 = width * (i + 1) / count;
++            int u0 = half * i / count, u1 = half * (i + 1) / count;
++            float u = ((float)i + .5f) / (float)count;
++            int bow = (int)((float)height * .024f * lift * u * (2.f - u));
++            StretchBlt(dst, spine + (right ? x0 : -x1), -bow, x1 - x0, height + 2 * bow, leaf,
++                       spine + (right ? u0 : -u1), 0, u1 - u0, height, SRCCOPY);
++        }
++        if (width > 1) {
++            Gdiplus::Graphics g(dst);
++            Gdiplus::LinearGradientBrush fold(Gdiplus::Point(spine, 0), Gdiplus::Point(edge, 0),
++                                              Gdiplus::Color((BYTE)(68.f * lift), 0, 0, 0),
++                                              Gdiplus::Color((BYTE)(32.f * lift), 255, 255, 255));
++            g.FillRectangle(&fold, std::min(spine, edge), 0, width, height);
++        }
++        frame->Flush(out);
++        return true;
++    }
++};
++
++static void ClearBookTurn(HWND hwnd) {
++    delete (BookTurn*)RemovePropW(hwnd, kBookProp);
++}
++
++static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea, bool& presented, BookTurn* book) {
+     if (ReportIf(!win->AsFixed())) {
+         return false;
+     }
+@@ -3267,6 +3749,17 @@ static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
+     bool shouldPaint = gIsStartup && curTab && !curTab->everPaintedPage;
+     auto* gcols = gSettings->fixedPageUI.gradientColors;
+     auto nGCols = len(*gcols);
++    static bool dxgi = GetEnvironmentVariableW(L"SHUPDF_DXGI", nullptr, 0) > 0;
++    if (dxgi) {
++        // A GPU paint bypasses the old DIB, so always rebuild all of it on fallback.
++        rcArea = HwndClientRect(win->hwndCanvas);
++        if (!book && !firstDocPaint && curTab && curTab->GetEngineType() == kindEngineMupdf && !isImage &&
++            !win->InPresentation() && !dm->GetMirror() && !ShowTransparencyGrid() && colDocBg != kColorUnset &&
++            nGCols == 0 && ShuPresent(win, colDocBg, colPlaceholder)) {
++            presented = true;
++            return true;
++        }
++    }
+     auto paintBgOrCheckerboard = [&](Color col, Rect rc) {
+         if (col == kColorUnset) {
+             HdcPaintCheckerboard(hdc, rc.x, rc.y, rc.dx, rc.dy);
+@@ -3463,93 +3956,16 @@ static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
+         DeleteDC(bmpDC);
+     }
+ 
+-    WindowTab* tab = win->CurrentTab();
+-    PaintAnnotationPlacement(win, hdc, dm);
+-    PaintContentEditOverlay(win, hdc);
+-    PaintHoveredAnnotationMark(win, hdc, dm);
+-    RepositionAnnotationHoverOverlay(win);
+-    RepositionAnnotationTextPopup(win);
+-    RepositionAnnotEditToolbar(win);
+-    RepositionFreeTextInPlaceEdit(win);
+-    PaintCurrentEditAnnotationMark(tab, hdc, dm);
+-    if (ShowPageGrid() && !win->InPresentation()) {
+-        PaintPageGrid(dm, hdc);
+-    }
+-    GfxHdc gfx(hdc);
+-
+-    // empty form fields, under find/selection so those stay visible
+-    PaintFormFieldHighlights(win, &gfx);
+-
+-    // draw highlight rectangle around element under cursor during context menu
+-    if (win->contextMenuHighlightPageNo > 0 && dm->PageVisible(win->contextMenuHighlightPageNo)) {
+-        Vec<Rect> rects;
+-        // a highlight's comment: its lines, padded like its hover marker
+-        AnnotMarkRects(dm, win->contextMenuHighlightAnnot, rects);
+-        if (len(rects) == 0) {
+-            VecAppend(rects, dm->CvtToScreen(win->contextMenuHighlightPageNo, win->contextMenuHighlightRect));
+-        }
+-        Gdiplus::Graphics gs(hdc);
+-        Gdiplus::Color col(128, 0, 100, 255);
+-        Gdiplus::Pen pen(col, 2);
+-        DrawMarkRects(gs, pen, rects);
+-    }
+-
+-    // find-match highlighting and text selection are independent: paint both.
+-    // (when a find match is the current selection it's cleared in GoToFindMatch
+-    // so it isn't drawn twice; PaintAllFindMatches no-ops unless actively
+-    // searching). Using "else if" here hid the normal selection highlight
+-    // when all-match painting was on (issue #5737).
+-    PaintAllFindMatches(win, &gfx);
+-    if (win->showSelection) {
+-        PaintSelection(win, &gfx);
+-    }
+-    // keep the floating selection toolbar aligned with the selection while
+-    // scrolling/zooming; hides itself when the selection is gone or off-screen
+-    UpdateSelectionToolbarPosition(win);
+-
+-    PaintReadAloudHighlight(win, &gfx);
+-    ReadingBarPaint(win, &gfx);
+-    PaintSignatureMarks(win, &gfx);
+-    PaintMarginGaps(win, &gfx);
+-    PaintMeasurement(win, &gfx);
+-
+-    if (win->fwdSearchMark.show) {
+-        PaintForwardSearchMark(win, &gfx);
+-    }
+-    PaintFindFlash(win, &gfx);
+-
+-    PaintKeyboardLinkTargets(win, &gfx);
+-    PaintKeyboardTextCaret(win, &gfx);
+-    ProgressBarPaint(win, &gfx);
+-
+-    if (!rendering) {
+-        DebugShowLinks(dm, hdc);
+-        DebugShowFitContentArea(dm, hdc);
+-        if (win->showPageBoxes) {
+-            PaintPdfPageBoxes(dm, hdc);
+-        }
+-    }
+-    if (TempStr msg = FolderLoadingMessageTemp(curTab)) {
+-        PlatformFont* font = GetUserGuiFont(StrL("MS Shell Dlg"), DpiScale(14));
+-        Size text = PlatformFontMeasureText(font, msg);
+-        int pad = DpiScale(8);
+-        int dx = std::min(screen.dx, text.dx + 2 * pad);
+-        int dy = std::min(screen.dy, text.dy + 2 * pad);
+-        Rect box((screen.dx - dx) / 2, (screen.dy - dy) / 2, dx, dy);
+-        gfx.FillRect(box, ThemeMainWindowBackgroundColor());
+-        Rect label = box;
+-        label.Inflate(-std::min(pad, dx / 2), 0);
+-        u32 flags = gfxTextCenter | gfxTextVCenter | gfxTextEllipsis | (isRtl ? gfxTextRtl : 0);
+-        gfx.DrawText(msg, label, flags, font, ThemeWindowTextColor());
+-        shouldPaint = true;
+-    }
+-    // on top of everything: the presenter is pointing at it
+-    PaintLaserTrail(win, hdc);
++    GfxHdc overlayGfx(hdc);
++    PaintShuOverlays(win, hdc, rendering, shouldPaint, overlayGfx);
+     // Empty viewport (narrow page on a canvas sized by a wider one): the last
+     // frame is stale after a reload or jump. Flush the background. Issue #6136.
+     if (!anyPageVisible) {
+         shouldPaint = true;
+     }
++    if (book) {
++        book->ready = anyPageVisible && !rendering && shouldPaint;
++    }
+     return shouldPaint;
+ }
+ 
+@@ -3600,29 +4016,72 @@ void InvalidateCanvasKeyboardFocus(MainWindow* win) {
+ 
+ static void OnPaintDocument(MainWindow* win) {
+     auto t = TimeGet();
++    auto* prevGpu = (ShuDxgi*)GetPropW(win->hwndCanvas, kShuDevice);
++    bool wasAttached = prevGpu && prevGpu->attached;
++    auto* book = (BookTurn*)GetPropW(win->hwndCanvas, kBookProp);
++    if (!win->InPresentation() && IsBookSpread(win->AsFixed())) {
++        if (!book) {
++            book = new BookTurn(win->hwndCanvas);
++            if (!SetPropW(win->hwndCanvas, kBookProp, book)) {
++                delete book;
++                book = nullptr;
++            }
++        }
++        if (book) {
++            book->Before(win, win->AsFixed());
++            if (book->old) {
++                InvalidateRect(win->hwndCanvas, nullptr, FALSE);
++            }
++        }
++    } else if (book) {
++        ClearBookTurn(win->hwndCanvas);
++        book = nullptr;
++    }
++    // A fallback flush must replace the entire canvas under the visual.
++    if (wasAttached) InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+     PAINTSTRUCT ps;
+     HDC hdc = BeginPaint(win->hwndCanvas, &ps);
+     // page is never mirrored, even when the frame is RTL (issue #5326)
+     SetLayout(hdc, 0);
+ 
++    bool presented = false;
+     if (win->windowMode == WindowMode::PresentationBlack) {
+         HdcFillRect(hdc, ToRect(ps.rcPaint), GetStockBrush(BLACK_BRUSH));
+     } else if (win->windowMode == WindowMode::PresentationWhite) {
+         HdcFillRect(hdc, ToRect(ps.rcPaint), GetStockBrush(WHITE_BRUSH));
+     } else {
+-        bool shouldPaint = DrawDocument(win, win->buffer->GetDC(), ToRect(ps.rcPaint));
++        bool shouldPaint = DrawDocument(win, win->buffer->GetDC(), ToRect(ps.rcPaint), presented, book);
+         // the in-place free text box shows the page under it
+         FreeTextInPlaceEditCanvasPainted(win);
+         // Flush when the focus ring is needed so DrawFocusRect is not XOR'd
+         // on top of a stale frame that already had a ring.
+         bool showFocus = CanvasShouldShowKeyboardFocus(win);
+-        if (!gNoFlickerRender || shouldPaint || showFocus) {
++        if (!(book && book->Paint(hdc, book->ready)) && !presented &&
++            (wasAttached || !gNoFlickerRender || shouldPaint || showFocus)) {
+             win->buffer->Flush(hdc);
+         }
+     }
+-    DrawCanvasKeyboardFocusIfNeeded(win, hdc);
++    if (!presented) {
++        DrawCanvasKeyboardFocusIfNeeded(win, hdc);
++    }
+ 
+     EndPaint(win->hwndCanvas, &ps);
++    if (wasAttached && !presented) {
++        prevGpu->ShowLayer(false);
++    }
++    static bool measure = GetEnvironmentVariableW(L"SHUPDF_MEASURE", nullptr, 0) > 0;
++    if (measure) {
++        extern int gShuHits;
++        extern int gShuUploads;
++        extern u64 gShuSaved;
++        SetPropW(win->hwndCanvas, L"ShuHits", (HANDLE)(INT_PTR)gShuHits);
++        SetPropW(win->hwndCanvas, L"ShuUploads", (HANDLE)(INT_PTR)gShuUploads);
++        SetPropW(win->hwndCanvas, L"ShuSaved", (HANDLE)(UINT_PTR)gShuSaved);
++        extern int gShuGpuDraws;
++        extern int gShuFastDraws;
++        SetPropW(win->hwndCanvas, L"ShuGpu", (HANDLE)(INT_PTR)gShuGpuDraws);
++        SetPropW(win->hwndCanvas, L"ShuFast", (HANDLE)(INT_PTR)gShuFastDraws);
++    }
+     win->ShowFrameRateDur(TimeSinceInMs(t));
+ }
+ 
+@@ -4020,9 +4479,58 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
+     bool isRightButton = (LOWORD(wp) & MK_RBUTTON) || IsRightButtonPressed();
+     bool isZooming = isCtrl || isRightButton;
+     if (isZooming) {
+-        ZoomByMouseWheel(win, GET_WHEEL_DELTA_WPARAM(wp), HwndGetCursorPos(win->hwndCanvas));
++        // Render the visible tiles immediately. Re-arm prediction only at the final scale.
++        auto* previous = DisplayModel::wheelZoomModel;
++        if (dm && IsContinuous(dm->GetDisplayMode()) && SetTimer(win->hwndCanvas, kShuPredictTimer, 140, nullptr)) {
++            DisplayModel::wheelZoomModel = dm;
++        }
++        defer {
++            DisplayModel::wheelZoomModel = previous;
++        };
++        if (auto* gpu = (ShuDxgi*)GetPropW(win->hwndCanvas, kShuDevice)) {
++            static bool remember = GetEnvironmentVariableW(L"SHUPDF_ZOOM_CACHE", nullptr, 0) > 0;
++            if (gpu->measure) gpu->zoomStart = ShuTrace::Now();
++            if (remember && !gpu->disabled && dm && DisplayModel::wheelZoomModel == dm && win->CurrentTab() &&
++                win->CurrentTab()->GetEngineType() == kindEngineMupdf && !dm->GetEngine()->isImageCollection &&
++                GetTickCount64() >= gpu->zoomUntil) {
++                i64 bytes = gRenderCache->RememberZoom(dm);
++                if (gpu->measure) SetPropW(win->hwndCanvas, L"ShuMarked", (HANDLE)(UINT_PTR)bytes);
++            }
++            gpu->zoomUntil = GetTickCount64() + 150;
++            if (gpu->measure) {
++                RemovePropW(win->hwndCanvas, L"ShuExactQpc");
++                gpu->awaitingExact = true;
++            }
++        }
++        Point anchor = HwndGetCursorPos(win->hwndCanvas);
++        if (GetPropW(win->hwndCanvas, L"ShuTestCenter") && GetEnvironmentVariableW(L"SHUPDF_MEASURE", nullptr, 0)) {
++            auto size = HwndClientRect(win->hwndCanvas).Size();
++            bool offset = (UINT_PTR)GetPropW(win->hwndCanvas, L"ShuTestCenter") == 2;
++            anchor = offset ? Point(size.dx * 2 / 3, size.dy / 3) : Point(size.dx / 2, size.dy / 2);
++        }
++        auto motion = ShuZoomOrigin(win, dm);
++        float before = motion.count ? dm->GetZoomVirtual(true) : 0;
++        ZoomByMouseWheel(win, GET_WHEEL_DELTA_WPARAM(wp), anchor);
++        if (auto* gpu = ShuCanvasGpu(win); gpu && motion.count && win->AsFixed() == dm && win->CurrentTab() &&
++                                           motion.tab == win->CurrentTab()->lifetimeId &&
++                                           before != dm->GetZoomVirtual(true)) {
++            motion.view = dm->GetViewPort();
++            motion.start = TimeGet();
++            motion.active = true;
++            static bool trim = GetEnvironmentVariableW(L"SHUPDF_TRIM_TILES", nullptr, 0) > 0;
++            if (trim && before > dm->GetZoomVirtual(true) && AtomicIntGet(&gSaveMemory) > 0) {
++                motion.trimPages = (1u << motion.count) - 1;
++            }
++            gpu->motion = motion;
++            CanvasStartSmoothScrollFrames(win);
++            InvalidateRect(win->hwndCanvas, nullptr, FALSE);
++        } else if (gpu && gpu->motion.active && !motion.count) {
++            gpu->motion.active = false;
++            InvalidateRect(win->hwndCanvas, nullptr, FALSE);
++        }
+         return 0;
+     }
++    if (auto* gpu = ShuCanvasGpu(win)) gpu->motion.active = false;
+     wp = MaybeInvertWheel(wp);
+ 
+     bool hScroll = (LOWORD(wp) & MK_SHIFT) || IsShiftPressed();
+@@ -4215,6 +4723,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
+         return 0;
+     }
+     int prevScrollPos = WheelScrollPosOrTarget(win);
++    bool wasMoving = win->scrollAnimActive;
+ 
+     UINT scrollMsg = hScroll ? WM_HSCROLL : WM_VSCROLL;
+     bool didScrollByLine = false;
+@@ -4237,6 +4746,17 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
+             didScrollByLine = true;
+         }
+     }
++    // Start the spring once per gesture, after accumulating all lines in this notch.
++    // Advance only a small first step. The normal display ticks drive the rest.
++    static bool fastStart = GetEnvironmentVariableW(L"SHUPDF_FASTSTART", nullptr, 0) > 0;
++    if (fastStart && didScrollByLine && vScroll && isCont && !wasMoving && win->scrollAnimActive &&
++        win->mouseAction != MouseAction::Scrolling && dm && win->AsFixed() == dm) {
++        double distance = fabs(win->scrollAnimY - (double)win->scrollTargetY);
++        if (distance >= 12 && distance <= 360) {
++            if (SmoothScrollStep(win, 8.0)) ReadAloudOnUserViewChanged(win);
++            InvalidateRect(win->hwndCanvas, nullptr, FALSE);
++        }
++    }
+     // in non-continuous mode flip page if necessary (ScrollEdgeTurnsPage off:
+     // stay on this page, it is changed by keyboard / toolbar / scrollbar only)
+     if (!vScroll || isCont || !gSettings->scrollEdgeTurnsPage) {
+@@ -5539,6 +6059,13 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
+             break;
+         }
+ 
++        case kShuPredictTimer:
++            KillTimer(hwnd, kShuPredictTimer);
++            if (auto* model = win->AsFixed(); model && IsContinuous(model->GetDisplayMode())) {
++                model->RenderVisibleParts();
++            }
++            break;
++
+         case kSmoothScrollTimerID:
+             if (TimeSinceInMs(win->scrollAnimLastTime) >= kSmoothScrollTimerMs) {
+                 OnSmoothScrollFrame(win);
+@@ -5703,6 +6230,9 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+         GetOrCreateCanvasTouchpad(hwnd);
+     }
+     if (msg == WM_NCDESTROY) {
++        InterlockedCompareExchangePointer(&gScrollFrameHwnd, nullptr, hwnd);
++        ClearBookTurn(hwnd);
++        delete (ShuDxgi*)RemovePropW(hwnd, kShuDevice);
+         delete (CanvasTouchpad*)RemovePropW(hwnd, kTouchpadProp);
+         // the child windows are gone already, and so may be the frame's WM_DESTROY
+         return DefWindowProc(hwnd, msg, wp, lp);
+@@ -5799,6 +6329,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+         UpdateOverlayToolbarForMouse(win);
+     }
+     if (msg == WM_PAINT) {
++        if (!win->AsFixed()) {
++            ClearBookTurn(hwnd);
++            if (auto* gpu = (ShuDxgi*)GetPropW(hwnd, kShuDevice)) gpu->ShowLayer(false);
++        }
+         SyncFindScrollMarkers(win);
+     }
+ 
+@@ -5811,6 +6345,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+             return DefWindowProc(hwnd, msg, wp, lp);
+ 
+         case WM_TIMER:
++            if (wp == kBookTimer) {
++                InvalidateRect(hwnd, nullptr, FALSE);
++                return 0;
++            }
+             if (wp == kTouchpadTimerId) {
+                 auto* touchpad = (CanvasTouchpad*)GetPropW(hwnd, kTouchpadProp);
+                 if (touchpad) {
+@@ -5822,7 +6360,7 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+             return 0;
+ 
+         case kWmSmoothScrollFrame:
+-            OnSmoothScrollFrame(win);
++            OnSmoothScrollFrame(win, wp != 0);
+             return 0;
+ 
+         case WM_KILLFOCUS:
+diff --git a/src/HomePage.cpp b/src/HomePage.cpp
+index 00e9748..e13a778 100644
+--- a/src/HomePage.cpp
++++ b/src/HomePage.cpp
+@@ -110,11 +110,9 @@ constexpr int kAboutMetaFontSize = 12;
+ 
+ constexpr int kInnerPadding = 8;
+ // the home page brand: five stripes in the logo colors and the name
+-static const Str kHomeBrandFont = StrL("Segoe UI Semibold");
+-constexpr int kHomeBrandFontSize = 15;
+-constexpr int kHomeBrandStripeDx = 3;
+-constexpr int kHomeBrandStripeDy = 16;
+-constexpr int kHomeBrandStripeGap = 2;
++static const Str kHomeBrandFont = StrL("Georgia");
++constexpr int kHomeBrandFontSize = 18;
++constexpr int kShuMarkSize = 28;
+ constexpr int kHomeBrandGap = 10;
+ 
+ constexpr int kLayoutLtr = 0;
+@@ -183,16 +181,21 @@ static void OpenAboutUrl(VirtMouseEvent* ev) {
+     OpenTipUrl(link->target);
+ }
+ 
+-constexpr Color kCol1 = MkRgb(196, 64, 50);
+-constexpr Color kCol2 = MkRgb(227, 107, 35);
+-constexpr Color kCol3 = MkRgb(93, 160, 40);
+-constexpr Color kCol4 = MkRgb(69, 132, 190);
+-constexpr Color kCol5 = MkRgb(112, 115, 207);
++static void DrawShuTree(Gfx* gfx, Rect bounds) {
++    static LoadedDataResource mark;
++    if (!LockDataResource(2401, &mark) || mark.dataSize != 128 * 128 * 4) {
++        return;
++    }
++    Pixmap px{};
++    px.width = px.height = 128;
++    px.stride = 128 * 4;
++    px.data = const_cast<u8*>(mark.data);
++    px.hasAlpha = px.premultiplied = true;
++    gfx->DrawPixmap(&px, bounds);
++}
+ 
+ static Kind kindSumatraLogo = "sumatraLogo";
+ 
+-// the brand: the five logo colors as stripes before the app name in the
+-// window's text color
+ struct SumatraLogo : VirtCtrl {
+     PlatformFont* font = nullptr; // not owned
+ 
+@@ -206,36 +209,25 @@ SumatraLogo::SumatraLogo() {
+     flags |= vwfNoHitTest;
+ }
+ 
+-static int HomeBrandStripesDx() {
+-    return (5 * DpiScale(kHomeBrandStripeDx)) + (4 * DpiScale(kHomeBrandStripeGap));
+-}
+-
+ static PlatformFont* HomeBrandFont() {
+     return GetUserGuiFont(kHomeBrandFont, DpiScale(kHomeBrandFontSize));
+ }
+ 
+ Size SumatraLogo::GetIdealSize() {
+-    Size sz = PlatformFontMeasureText(font, StrL(kAppName));
+-    sz.dx += HomeBrandStripesDx() + DpiScale(kHomeBrandGap);
+-    sz.dy = std::max(sz.dy, DpiScale(kHomeBrandStripeDy));
++    Size sz = PlatformFontMeasureText(font, StrL("书树  ShuPDF"));
++    sz.dx += DpiScale(kShuMarkSize) + DpiScale(kHomeBrandGap);
++    sz.dy = std::max(sz.dy, DpiScale(kShuMarkSize));
+     return sz;
+ }
+ 
+ void SumatraLogo::Paint(VirtPaintCtx& ctx) {
+-    static Color cols[] = {kCol1, kCol2, kCol3, kCol4, kCol5};
+-    Size txtSize = PlatformFontMeasureText(font, StrL(kAppName));
++    Size txtSize = PlatformFontMeasureText(font, StrL("书树  ShuPDF"));
+     Rect r = ctx.bounds;
+-    int stripeDx = DpiScale(kHomeBrandStripeDx);
+-    int stripeDy = DpiScale(kHomeBrandStripeDy);
+-    int x = r.x;
+-    int y = r.y + ((r.dy - stripeDy) / 2);
+-    for (int i = 0; i < 5; i++) {
+-        ctx.gfx->FillRect({x, y, stripeDx, stripeDy}, cols[i]);
+-        x += stripeDx + DpiScale(kHomeBrandStripeGap);
+-    }
+-    x = r.x + HomeBrandStripesDx() + DpiScale(kHomeBrandGap);
++    int size = DpiScale(kShuMarkSize);
++    DrawShuTree(ctx.gfx, {r.x, r.y + (r.dy - size) / 2, size, size});
++    int x = r.x + size + DpiScale(kHomeBrandGap);
+     Rect rcName(x, r.y + ((r.dy - txtSize.dy) / 2), txtSize.dx, txtSize.dy);
+-    ctx.gfx->DrawText(StrL(kAppName), rcName, 0, font, ThemeWindowTextColor());
++    ctx.gfx->DrawText(StrL("书树  ShuPDF"), rcName, 0, font, ThemeWindowTextColor());
+ }
+ 
+ // the About screen's virtual controls for one HWND. Positions come from
+@@ -346,7 +338,7 @@ void AboutCtrl::Sync() {
+     Color colText = ThemeWindowTextColor();
+     Color colMuted = ThemeWindowDarkerTextColor();
+ 
+-    version->SetText(AboutVersionLineTemp());
++    version->SetText(fmt("1.0.4  ·  SumatraPDF %s", AboutVersionLineTemp()));
+     version->font = fontMeta;
+     version->SetColor(kColText, colMuted);
+ 
+@@ -709,7 +701,7 @@ void ShowAboutWindow(MainWindow* win) {
+         ReportIf(!gAtomAbout);
+     }
+ 
+-    WCHAR* title = CWStrTemp(Tr("About SumatraPDF"));
++    WCHAR* title = CWStrTemp(StrL("书树 · ShuPDF 1.0.4"));
+     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+     int x = CW_USEDEFAULT;
+     int y = CW_USEDEFAULT;
+@@ -746,9 +738,75 @@ static void ShowFrequentlyRead(VirtMouseEvent* ev) {
+     win->RedrawAll(true);
+ }
+ 
++static Kind kindShuOpen = "shuOpen";
++
++static void OpenShuDocument(VirtMouseEvent* ev) {
++    MainWindow* win = FindMainWindowByHwnd(ev->target->GetHwnd());
++    if (win) {
++        HwndPostCommand(win->hwndFrame, CmdOpenFile);
++    }
++}
++
++// The private start page shows no history. Keep the About dialog accessible from Help.
++static void DrawShuCover(MainWindow* win, Gfx* gfx, Rect rc) {
++    if (!win->homeRoot) {
++        win->homeRoot = new VirtRoot(win->hwndCanvas);
++    }
++    VirtRoot* root = win->homeRoot;
++    if (!IsVirtCtrlOfKind(root->owned, kindShuOpen)) {
++        auto* link = new VirtLink(StrL("打开文档     Ctrl + O"));
++        link->kind = kindShuOpen;
++        link->onClick = MkFunc1Void(OpenShuDocument);
++        root->SetChild(link);
++    }
++    bool light = IsLightColor(ThemeMainWindowBackgroundColor()) && !ThemeUsesHighContrastColors();
++    Color paper = light ? MkRgb(249, 247, 239) : ThemeMainWindowBackgroundColor();
++    Color ink = light ? MkRgb(25, 62, 47) : ThemeWindowTextColor();
++    Color accent = light ? MkRgb(154, 54, 39) : ThemeWindowTextColor();
++    gfx->FillRect(rc, paper);
++    int mid = rc.dx / 2;
++    int y = rc.dy / 2;
++    int half = std::min(DpiScale(292), mid - DpiScale(18));
++    auto center = [&](Str text, Str face, int size, int offset, Color color) {
++        PlatformFont* f = GetUserGuiFont(face, DpiScale(size));
++        Size sz = PlatformFontMeasureText(f, text);
++        gfx->DrawTextAt(text, {mid - sz.dx / 2, y + DpiScale(offset) - sz.dy / 2}, 0, f, color);
++    };
++    bool full = rc.dy > DpiScale(350) && half > DpiScale(136);
++    if (full) {
++        int size = DpiScale(104);
++        DrawShuTree(gfx, {mid - size / 2, y - DpiScale(167), size, size});
++        center(StrL("书树  ShuPDF"), StrL("Georgia"), 38, -29, ink);
++        int top = y + DpiScale(13);
++        gfx->FillRect({mid - half, top, 2 * half, DpiScale(2)}, ink);
++        gfx->FillRect({mid - half, top + DpiScale(5), 2 * half, 1}, ink);
++        center(StrL("PDF    ·    MARKDOWN                                  1.0.4"), StrL("Georgia"), 12, 40, accent);
++        center(StrL("将文件拖到此处阅读"), StrL("Microsoft YaHei UI"), 13, 138, ink);
++    }
++    auto* link = (VirtLink*)root->owned;
++    link->font = HomePageFont(16);
++    link->SetColor(kColText, paper);
++    link->withUnderline = false;
++    link->sz = {};
++    Size sz = link->GetIdealSize(true);
++    int line = full ? y + DpiScale(96) : y;
++    Rect button{mid - sz.dx / 2, line - sz.dy / 2, sz.dx, sz.dy};
++    button.Inflate(DpiScale(21), DpiScale(10));
++    gfx->FillRoundedRect(button, DpiScale(3), root->hovered == link ? accent : ink);
++    root->bounds = rc;
++    root->needsLayout = false;
++    link->align = VirtTextAlign::Center;
++    link->SetBounds(button);
++    root->Paint(gfx, rc);
++}
++
+ void DrawAboutPage(MainWindow* win, Gfx* gfx) {
+     HWND hwnd = win->hwndCanvas;
+     Rect clientRc = HwndClientRect(hwnd);
++    if (!SettingsRememberOpenedFiles() && HasPermission(Perm::DiskAccess)) {
++        DrawShuCover(win, gfx, clientRc);
++        return;
++    }
+     AboutCtrl* about = UpdateAboutLayout(&win->homeRoot, hwnd, clientRc);
+ 
+     bool showLink = HasPermission(Perm::SavePreferences | Perm::DiskAccess) && SettingsRememberOpenedFiles();
+@@ -805,6 +863,7 @@ constexpr i64 kSizeNotFetched = -2;
+ constexpr i64 kSizeFetchFail = -1;
+ 
+ struct ThumbnailLayout {
++    bool lead = false;
+     Rect rcCell; // the grid slot; rcPage is the thumbnail inside it
+     Rect rcPage;
+     Size szThumb;
+@@ -1079,7 +1138,7 @@ constexpr int kThumbsMiddleMargin = 32;
+ // draw a gray separator line between list-view rows
+ static bool gShowListSeparatorLine = false;
+ constexpr int kSearchEditDy = 28;
+-constexpr int kSearchThumbnailsGapY = 28;
++constexpr int kSearchThumbnailsGapY = 63;
+ constexpr int kHomeHeaderTopY = 24;
+ constexpr int kHomeSearchMaxDx = 340;
+ 
+@@ -1441,6 +1500,16 @@ static void SaveHomeLayoutCache(const HomePageLayout& l, Str filterText, int scr
+ }
+ 
+ // rebuild chrome VirtText + copy cached geometry into l (no full layout)
++static Str HomeSectionTitle() {
++    Str txt = Tr("Recently Opened");
++    if (GetHomePageSort() == HomePageSort::Frequency) {
++        txt = Tr("Frequently Read");
++    } else if (GetHomePageSort() == HomePageSort::Closed) {
++        txt = Tr("Recently Closed");
++    }
++    return txt;
++}
++
+ static void ApplyHomeLayoutCache(HomePageLayout& l, int scrollY) {
+     auto* win = l.win;
+     auto& c = HomeLayout(win);
+@@ -1476,15 +1545,10 @@ static void ApplyHomeLayoutCache(HomePageLayout& l, int scrollY) {
+     l.filterWords = c.filterWords;
+     l.highlighted = c.highlighted;
+ 
+-    PlatformFont* hdrFont = HomePageFont(24);
++    PlatformFont* hdrFont = HomePageFont(18);
+     PlatformFont* fontText = HomePageFont(14);
+ 
+-    Str txt = Tr("Recently Opened");
+-    if (GetHomePageSort() == HomePageSort::Frequency) {
+-        txt = Tr("Frequently Read");
+-    } else if (GetHomePageSort() == HomePageSort::Closed) {
+-        txt = Tr("Recently Closed");
+-    }
++    Str txt = HomeSectionTitle();
+     HomeChromeCtrl* chrome = EnsureHomeChrome(win);
+     VirtText* hdr = chrome->hdr;
+     hdr->SetText(txt);
+@@ -1536,23 +1600,9 @@ static void LayoutHomePage(HomePageLayout& l) {
+     bool isRtl = IsUIRtl();
+     PlatformFont* fontText = HomePageFont(13);
+ 
+-    // --- Pre-compute thumbnail grid x offset so header can align with it ---
+-    // use unfiltered count so layout stays stable when search filters results
+-    int nFilesForLayout = len(allFileStates);
+-    Size frame = ThumbnailFrameSize();
+-    int colsForLayout =
+-        (rc.dx - kThumbsMarginLeft - kThumbsMarginRight + kThumbsSpaceBetweenX) / (frame.dx + kThumbsSpaceBetweenX);
+-    int thumbsColsForLayout = std::max(colsForLayout, 1);
+-    int thumbsStartX = rc.x + kThumbsMarginLeft +
+-                       ((rc.dx - (thumbsColsForLayout * frame.dx) - ((thumbsColsForLayout - 1) * kThumbsSpaceBetweenX) -
+-                         kThumbsMarginLeft - kThumbsMarginRight) /
+-                        2);
+-    if (thumbsStartX < DpiScale(kInnerPadding)) {
+-        thumbsStartX = DpiScale(kInnerPadding);
+-    } else if (nFilesForLayout == 0) {
+-        thumbsStartX = kThumbsMarginLeft;
+-    }
+-    int thumbsContentWidth = (thumbsColsForLayout * frame.dx) + ((thumbsColsForLayout - 1) * kThumbsSpaceBetweenX);
++    int margin = std::min(DpiScale(36), rc.dx / 18);
++    int thumbsContentWidth = std::max(1, std::min(rc.dx - 2 * margin, DpiScale(1280)));
++    int thumbsStartX = (rc.dx - thumbsContentWidth) / 2;
+ 
+     // --- Step 1: one header row. The brand ends on the first column's right
+     // edge, the Open link and view icons end on the last column's, and the
+@@ -1561,7 +1611,6 @@ static void LayoutHomePage(HomePageLayout& l) {
+     rcIconView.dx = rcIconView.dy = HomePageIconSize();
+ 
+     HomeChromeCtrl* chrome = EnsureHomeChrome(win);
+-    // the section title is no longer shown; empty bounds keep it unpainted
+     VirtText* hdr = chrome->hdr;
+     hdr->SetBounds({});
+     l.freqRead = hdr;
+@@ -1594,7 +1643,7 @@ static void LayoutHomePage(HomePageLayout& l) {
+     hin.gridDx = thumbsContentWidth;
+     hin.pageX = DpiScale(kInnerPadding);
+     hin.pageDx = rc.dx - (2 * hin.pageX);
+-    hin.firstColDx = frame.dx;
++    hin.firstColDx = std::min(DpiScale(190), thumbsContentWidth);
+     hin.brandDx = logoRowSize.dx;
+     hin.openIconDx = iconDx;
+     hin.openTextGap = DpiScale(6);
+@@ -1638,6 +1687,15 @@ static void LayoutHomePage(HomePageLayout& l) {
+     l.openDoc = openDoc;
+ 
+     int headerBottomY = hdrY + rowDy + searchThumbsGap;
++    int inset = std::min(thumbsStartX, rc.dx / 5);
++    if (rc.dy > DpiScale(230) && rc.dx > DpiScale(240)) {
++        hdr->SetText(HomeSectionTitle());
++        hdr->font = HomePageFont(18);
++        hdr->isRtl = isRtl;
++        hdr->SetBounds({inset, headerBottomY - DpiScale(35), rc.dx - inset * 2, DpiScale(27)});
++    } else {
++        headerBottomY -= DpiScale(35);
++    }
+ 
+     // --- Step 2: calculate tip area at the bottom (before thumbnails) ---
+     int tipHeight = 0;
+@@ -1663,19 +1721,43 @@ static void LayoutHomePage(HomePageLayout& l) {
+     // Leave room above the first row so RoundRect / selection outline top edges
+     // aren't clipped by rcThumbsArea (they extend a few px upward).
+     int thumbsContentPadTop = showList ? DpiScale(2) : DpiScale(5);
+-    int thumbsRows = 0;
+-    int thumbsContentDy = 0;
+-    if (showList) {
+-        thumbsRows = nFiles;
+-        thumbsContentDy = nFiles * kHomeListRowDy;
+-    } else {
+-        thumbsRows = (nFiles + thumbsColsForLayout - 1) / thumbsColsForLayout;
+-        if (thumbsRows > 0) {
+-            // the last row's caption hangs below its thumbnails (issue #6234)
+-            thumbsContentDy = (thumbsRows * (frame.dy + kThumbsSpaceBetweenY)) - kThumbsSpaceBetweenY +
+-                              kThumbsCaptionGapY + kThumbsCaptionDy;
+-        }
+-    }
++    // Use the same rectangles for painting, hit testing, scrolling and navigation.
++    int gap = DpiScale(20);
++    int cap = kThumbsCaptionGapY + kThumbsCaptionDy;
++    int width = thumbsContentWidth;
++    // Size the shelves before loading any bitmaps. A lead cover spans two
++    // rows only when the entire spread, including captions, fits on screen.
++    bool portrait = ThumbnailsAreFullPage();
++    int available = std::max(1, thumbsVisibleDy - thumbsContentPadTop - DpiScale(6));
++    bool spread = portrait && nFiles >= 5 && width >= DpiScale(670) && available >= DpiScale(480);
++    int cols = std::clamp((width + gap) / DpiScale(202), 1, 6);
++    cols = std::min(cols, std::max(1, nFiles));
++    int capExtra = DpiScale(10);
++    int sideCols = 0;
++    int cellWidth = std::max(1, (width + gap) / cols - gap);
++    int maxHeight = std::max(DpiScale(130), available - cap);
++    if (spread) {
++        // Match the width of two smaller covers plus the caption between rows.
++        int extra = (gap + cap - capExtra) * 150 / 212;
++        sideCols = std::clamp((width - extra + gap) / DpiScale(184) - 2, 2, std::min(5, nFiles / 2));
++        cols = sideCols + 2;
++        cellWidth = (width - extra - sideCols * gap) / cols;
++        maxHeight = (available - gap) / 2 - cap;
++    }
++    int coverHeight = portrait ? std::min({cellWidth * 212 / 150, maxHeight, DpiScale(490)})
++                               : std::min(cellWidth * 150 / 212, DpiScale(245));
++    coverHeight = std::max(1, coverHeight);
++    if (portrait) {
++        cellWidth = std::max(1, coverHeight * 150 / 212);
++    }
++    int rowHeight = coverHeight + cap;
++    int leadHeight = 2 * rowHeight + gap;
++    int leadWidth = (leadHeight - cap - capExtra) * 150 / 212;
++    int featured = spread ? std::min(nFiles, 1 + 2 * sideCols) : 0;
++    int gridWidth = spread ? leadWidth + sideCols * (cellWidth + gap) : cols * (cellWidth + gap) - gap;
++    int gridLeft = (width - gridWidth) / 2;
++    int rows = (spread ? 2 : 0) + (nFiles - featured + cols - 1) / cols;
++    int thumbsContentDy = showList ? nFiles * kHomeListRowDy : std::max(0, rows * (rowHeight + gap) - gap);
+     if (thumbsContentDy > 0) {
+         thumbsContentDy += thumbsContentPadTop;
+     }
+@@ -1750,43 +1832,31 @@ static void LayoutHomePage(HomePageLayout& l) {
+             }
+         }
+     } else {
+-        int thumbPrefetchY = frame.dy + kThumbsSpaceBetweenY;
+-        for (int row = 0; row < thumbsRows; row++) {
+-            for (int col = 0; col < thumbsColsForLayout; col++) {
+-                if ((row * thumbsColsForLayout) + col >= nFiles) {
+-                    // no more files to display
+-                    thumbsRows = col > 0 ? row + 1 : row;
+-                    break;
+-                }
+-                ThumbnailLayout& thumb = *VecAppendBlanks(l.thumbnails, 1);
+-                thumb.fileSize = kSizeNotFetched;
+-                FileState* fs = fileStates[(row * thumbsColsForLayout) + col];
+-                thumb.fs = fs;
+-
+-                Rect rcCell(ptOff.x + (col * (frame.dx + kThumbsSpaceBetweenX)),
+-                            ptOff.y + (row * (frame.dy + kThumbsSpaceBetweenY)), frame.dx, frame.dy);
+-                if (isRtl) {
+-                    rcCell.x = rc.dx - rcCell.x - rcCell.dx;
+-                }
+-                bool onScreen = IsHomeThumbOnScreen(rcCell, l.rcThumbsArea, thumbPrefetchY);
+-                Rect rcPage = rcCell;
+-                // only use already-resident thumbnails for aspect adjust — never LoadThumbnail
+-                // during layout (disk I/O dominated scroll/paint CPU)
+-                if (onScreen && fs->thumbnail) {
+-                    Size szThumb(fs->thumbnail->width, fs->thumbnail->height);
+-                    // a thumbnail smaller than the frame (a whole page, a cover)
+-                    // sits at the bottom of its cell, centered
+-                    if (szThumb != frame) {
+-                        Size drawn = ThumbnailDrawSize(szThumb, frame);
+-                        rcPage = Rect(rcCell.x + ((rcCell.dx - drawn.dx) / 2), rcCell.y + rcCell.dy - drawn.dy,
+-                                      drawn.dx, drawn.dy);
+-                    }
+-                    thumb.szThumb = szThumb;
+-                }
+-                thumb.rcCell = rcCell;
+-                thumb.rcPage = rcPage;
+-                thumb.rcText = Rect(rcCell.x, rcCell.y + rcCell.dy + kThumbsCaptionGapY, rcCell.dx, kThumbsCaptionDy);
++        for (int i = 0; i < nFiles; i++) {
++            auto& thumb = *VecAppendBlanks(l.thumbnails, 1);
++            thumb.fs = fileStates[i];
++            thumb.fileSize = kSizeNotFetched;
++            thumb.lead = spread && i == 0;
++            Rect tile{ptOff.x + gridLeft, ptOff.y, cellWidth, rowHeight};
++            if (thumb.lead) {
++                tile.dx = leadWidth;
++                tile.dy = leadHeight;
++            } else if (i < featured) {
++                tile.x += leadWidth + gap + (i - 1) % sideCols * (cellWidth + gap);
++                tile.y += (i - 1) / sideCols * (rowHeight + gap);
++            } else {
++                int pos = i - featured;
++                int step = cols > 1 ? (gridWidth - cellWidth) / (cols - 1) : 0;
++                tile.x += (pos % cols) * step;
++                tile.y += ((spread ? 2 : 0) + pos / cols) * (rowHeight + gap);
+             }
++            if (isRtl) {
++                tile.x = rc.dx - tile.x - tile.dx;
++            }
++            int caption = cap + (thumb.lead ? capExtra : 0);
++            tile.dy -= caption;
++            thumb.rcCell = thumb.rcPage = tile;
++            thumb.rcText = {tile.x, tile.y + tile.dy + kThumbsCaptionGapY, tile.dx, caption - kThumbsCaptionGapY};
+         }
+     }
+ 
+@@ -1851,7 +1921,6 @@ static int HomeListSizeColumnDx(PlatformFont* font) {
+ // light blue outline marking the keyboard-selected list row (issue #1136).
+ // A fixed color: it has to read as "selected" against both the light and the
+ // dark page background. A thumbnail gets a ring in the text color instead
+-constexpr Color kHomeSelectionColor = MkRgb(0x4c, 0xa6, 0xff);
+ 
+ static void DrawHomeRoundedOutline(Gfx* gfx, const Rect& r, int radius, Color color, int thickness) {
+     Rect line = r;
+@@ -1863,7 +1932,7 @@ static void DrawHomeRoundedOutline(Gfx* gfx, const Rect& r, int radius, Color co
+ 
+ static void DrawHomeSelectionOutline(Gfx* gfx, const Rect& r, int radius) {
+     int penDx = DpiScale(2);
+-    Color col = HomePageIsListView() ? kHomeSelectionColor : ThemeWindowTextColor();
++    Color col = HomePageIsListView() ? ThemeWindowLinkColor() : ThemeWindowTextColor();
+     DrawHomeRoundedOutline(gfx, r, radius, col, penDx);
+ }
+ 
+@@ -2050,23 +2119,23 @@ static void DrawHomeThumbnailShadow(Gfx* gfx, const Rect& page) {
+ static void DrawHomeThumbnail(Gfx* gfx, ThumbnailLayout& thumb, const StrVec& filterWords, Vec<u8>& highlighted,
+                               PlatformFont* fontText, Color backgroundColor, bool isRtl) {
+     FileState* fs = thumb.fs;
+-    const Rect& page = thumb.rcPage;
+-    DrawHomeThumbnailShadow(gfx, page);
+-    // disk load only first time; stays on fs->thumbnail afterwards
++    // Fit the complete image inside a stable slot. The shadow follows the
++    // real book edge even for landscape covers and unusually tall books.
++    Rect page = thumb.rcPage;
+     Pixmap* thumbImg = LoadThumbnail(fs);
+     if (thumbImg) {
+-        Size size(thumbImg->width, thumbImg->height);
+-        if (size != thumb.szThumb) {
+-            HomePageThumbnailChanged(fs);
+-            thumb.szThumb = size;
+-        }
+-        gfx->PushClip(page);
+-        // note: we used to invert bitmaps in dark theme but that doesn't
+-        // make sense for thumbnails
++        Size fit = ThumbnailDrawSize(Size(thumbImg->width, thumbImg->height), page.Size());
++        fit.dx = std::max(1, fit.dx);
++        fit.dy = std::max(1, fit.dy);
++        page = {page.x + (page.dx - fit.dx) / 2, page.y + (page.dy - fit.dy) / 2, fit.dx, fit.dy};
++    }
++    DrawHomeThumbnailShadow(gfx, page);
++    if (thumbImg) {
+         gfx->DrawPixmap(thumbImg, page);
+-        gfx->PopClip();
+     } else {
+         gfx->FillRect(page, ThemeControlBackgroundColor());
++        int mark = std::min({page.dx / 2, page.dy / 2, DpiScale(72)});
++        DrawShuTree(gfx, {page.x + (page.dx - mark) / 2, page.y + (page.dy - mark) / 2, mark, mark});
+     }
+     gfx->DrawRect(page, ThemeEdgeColor());
+     // opposite the close button
+@@ -2083,11 +2152,27 @@ static void DrawHomeThumbnail(Gfx* gfx, ThumbnailLayout& thumb, const StrVec& fi
+     if (progress > 0) {
+         int dx = (int)((float)page.dx * progress);
+         int x = isRtl ? page.x + page.dx - dx : page.x;
+-        gfx->FillRect({x, page.y + page.dy - kThumbsProgressDy, dx, kThumbsProgressDy}, ThemeAccentColor());
++        gfx->FillRect({x, page.Bottom() + 1, dx, kThumbsProgressDy}, ThemeAccentColor());
+     }
+ 
+     Rect rcName = thumb.rcText;
+     rcName.dy = kThumbsCaptionLineDy;
++    if (thumb.lead && rcName.dx > DpiScale(165)) {
++        rcName.dy += DpiScale(10);
++        Rect seal{rcName.x, rcName.y, DpiScale(43), DpiScale(23)};
++        if (isRtl) {
++            seal.x += rcName.dx - seal.dx;
++        }
++        gfx->FillRect(seal, ThemeWindowLinkColor());
++        gfx->DrawText(StrL("头条"), seal, gfxTextCenter | gfxTextVCenter, HomePageFont(13),
++                      ThemeMainWindowBackgroundColor());
++        int offset = seal.dx + DpiScale(9);
++        if (!isRtl) {
++            rcName.x += offset;
++        }
++        rcName.dx -= offset;
++        fontText = HomePageFont(20);
++    }
+     Str path = fs->filePath;
+     TempStr fileName = path::GetBaseNameTemp(path);
+     u32 fmt = gfxTextEllipsis | (isRtl ? gfxTextRight : gfxTextLeft);
+@@ -3075,6 +3160,30 @@ static void DrawHomePageLayout(HomePageLayout& l) {
+     // (thumbnails / list rows), tip band, header (palette / logo / help),
+     // view buttons, and "Open a document..."
+     win->homeRoot->Paint(gfx, l.rc);
++    Rect section = HomeLayout(win).rcFreqRead;
++    if (!section.IsEmpty()) {
++        int y = section.y - DpiScale(12);
++        gfx->FillRect({section.x, y, section.dx, DpiScale(2)}, ThemeWindowTextColor());
++        gfx->FillRect({section.x, y + DpiScale(5), section.dx, 1}, ThemeWindowTextColor());
++    }
++
++    if (nThumbs == 0 && l.rcThumbsArea.dy >= DpiScale(188) && l.rc.dx >= DpiScale(320)) {
++        Rect area = l.rcThumbsArea;
++        int mid = area.y + area.dy / 2;
++        bool empty = len(HomeLayout(win).filterWords) == 0;
++        int size = DpiScale(88);
++        if (empty) {
++            DrawShuTree(gfx, {(area.dx - size) / 2, mid - size, size, size});
++        }
++        Str hint = empty ? StrL("拖入文档或按 Ctrl + O 开始阅读") : StrL("没有匹配的阅读记录");
++        Rect line{0, mid + DpiScale(14), area.dx, DpiScale(30)};
++        gfx->DrawText(hint, line, gfxTextCenter | gfxTextVCenter, HomePageFont(16), ThemeWindowTextColor());
++        if (empty) {
++            line.y += DpiScale(32);
++            gfx->DrawText(StrL("PDF    ·    MARKDOWN"), line, gfxTextCenter | gfxTextVCenter,
++                          GetUserGuiFont(StrL("Georgia"), DpiScale(12)), ThemeWindowLinkColor());
++        }
++    }
+ 
+     // thumbnails selection outline: after the entries so it sits on top of the
+     // thumbnail, clipped so it cannot paint over the search field or the tip
+@@ -3095,7 +3204,7 @@ static void DrawHomePageLayout(HomePageLayout& l) {
+                 if (!selected) {
+                     continue;
+                 }
+-                Color color = selection.explicitSelection ? kHomeSelectionColor : ThemeWindowTextColor();
++                Color color = selection.explicitSelection ? ThemeWindowLinkColor() : ThemeWindowTextColor();
+                 DrawHomeRoundedOutline(gfx, HomeSelectionOutlineRect(t), DpiScale(2), color, DpiScale(2));
+             }
+             gfx->PopClip();
+@@ -3109,7 +3218,7 @@ static void DrawHomePageLayout(HomePageLayout& l) {
+         }
+     }
+     if (!selection.marquee.IsEmpty()) {
+-        gfx->DrawRect(selection.marquee, kHomeSelectionColor);
++        gfx->DrawRect(selection.marquee, ThemeWindowLinkColor());
+     }
+ }
+ 
+@@ -3456,17 +3565,11 @@ static void HomePageShowSelectionTooltip(MainWindow* win) {
+ 
+     int rightEdgeClient = outline.x + outline.dx;
+     if (!HomePageIsListView()) {
+-        int n = len(c.thumbs);
+-        int nCols = HomeGridColumnCount(win);
+-        nCols = std::max(nCols, 1);
+-        int col = idx % nCols;
+-        int rowStart = idx - col;
+-        int lastInRow = rowStart + nCols - 1;
+-        if (lastInRow >= n) {
+-            lastInRow = n - 1;
++        for (const auto& other : c.thumbs) {
++            if (other.rcCell.y == t.rcCell.y) {
++                rightEdgeClient = std::max(rightEdgeClient, other.rcCell.x + other.rcCell.dx);
++            }
+         }
+-        Rect lastOutline = HomeSelectionOutlineRect(c.thumbs[lastInRow]);
+-        rightEdgeClient = lastOutline.x + lastOutline.dx;
+     }
+ 
+     POINT tl{tipClientX, tipClientY};
+@@ -3654,7 +3757,28 @@ void HomePageMoveSelection(MainWindow* win, int dCol, int dRow) {
+         // one entry per row; left/right have nothing to move along
+         delta = dRow;
+     } else {
+-        delta = dCol + (dRow * nCols);
++        delta = dCol;
++        if (dRow) {
++            const auto& tiles = HomeLayout(win).thumbs;
++            Rect from = HomeEntryRect(tiles[idx]);
++            int best = INT_MAX;
++            delta = dRow < 0 ? -idx - 1 : 0;
++            for (int i = 0; i < n; i++) {
++                Rect to = HomeEntryRect(tiles[i]);
++                int distance = dRow < 0 ? from.y - to.y - to.dy : to.y - from.y - from.dy;
++                if (distance < 0) {
++                    continue;
++                }
++                int score = distance * 4 + std::abs(from.x + from.dx / 2 - to.x - to.dx / 2);
++                if (score < best) {
++                    best = score;
++                    delta = i - idx;
++                }
++            }
++        } else if (dCol < 0 && idx == 2 && HomeLayout(win).thumbs[1].rcCell.x == HomeLayout(win).thumbs[2].rcCell.x &&
++                   nCols == 2) {
++            delta = -2;
++        }
+     }
+     if (delta == 0) {
+         return;
+@@ -3686,7 +3810,7 @@ void HomePageMoveSelection(MainWindow* win, int dCol, int dRow) {
+ 
+ void HomePageOnVScroll(MainWindow* win, WPARAM wp) {
+     USHORT msg = LOWORD(wp);
+-    int lineDy = HomePageIsListView() ? kHomeListRowDy : ThumbnailFrameSize().dy + kThumbsSpaceBetweenY;
++    int lineDy = HomePageIsListView() ? kHomeListRowDy : DpiScale(204);
+     int pageDy = lineDy * 3;
+ 
+     int newScrollY = win->homePageScrollY;
+@@ -3737,7 +3861,7 @@ void HomePageOnVScroll(MainWindow* win, WPARAM wp) {
+ }
+ 
+ void HomePageOnMouseWheel(MainWindow* win, int delta) {
+-    int thumbsRowDy = HomePageIsListView() ? kHomeListRowDy : ThumbnailFrameSize().dy + kThumbsSpaceBetweenY;
++    int thumbsRowDy = HomePageIsListView() ? kHomeListRowDy : DpiScale(204);
+ 
+     int scrollBy = thumbsRowDy / 3;
+     if (delta > 0) {
+diff --git a/src/Settings.cpp b/src/Settings.cpp
+index 4027e9b..b494ef1 100644
+--- a/src/Settings.cpp
++++ b/src/Settings.cpp
+@@ -1199,7 +1199,7 @@ static const FieldInfo gSettingsFields[] = {
+      gEnumSettingsHomePageSortBy, nullptr},
+     {offsetof(Settings, homePageViewMode), SettingType::String, (intptr_t)"thumbnails", false, false,
+      gEnumSettingsHomePageViewMode, nullptr},
+-    {offsetof(Settings, thumbnailsType), SettingType::String, (intptr_t)"legacy", false, false,
++    {offsetof(Settings, thumbnailsType), SettingType::String, (intptr_t)"full", false, false,
+      gEnumSettingsThumbnailsType, nullptr},
+     {offsetof(Settings, thumbnailCacheDir), SettingType::String, 0},
+     {offsetof(Settings, filePicker), SettingType::String, (intptr_t)"os", false, false, gEnumSettingsFilePicker,
+@@ -1472,8 +1472,8 @@ const StructInfo gSettingsInfo = {
+     "the home page's documents: opened (the most recently opened first) or closed (the most recently closed first). "
+     "HomePageSortByFrequentlyRead takes precedence\0how the home page shows the document history: thumbnails (a grid "
+     "of page previews) or list (one row per file)\0how the home page thumbnail is made from a document's first page: "
+-    "legacy (the top of the page, cropped to a 212x150 frame), full (the whole page, scaled to fit a 150x212 frame) or "
+-    "lastread (like full, but of the page the document was last read at, updated when it is closed). Changing it "
++    "legacy (the top of the page, cropped to an 848x600 frame), full (the whole page, scaled to fit a 600x848 frame) "
++    "or lastread (like full, but of the page the document was last read at, updated when it is closed). Changing it "
+     "re-creates the thumbnails of the files that still exist in a background process\0directory for the home page "
+     "thumbnails. Empty uses sumatrapdfcache in the directory of the settings file. A relative path is relative to that "
+     "directory. Clearing the cache deletes only thumbnail files from it\0file open dialog used by Open File: os "
+diff --git a/src/SumatraPDF.cpp b/src/SumatraPDF.cpp
+index c7282dd..c2f622d 100644
+--- a/src/SumatraPDF.cpp
++++ b/src/SumatraPDF.cpp
+@@ -187,7 +187,7 @@ using Gdiplus::SolidBrush;
+ 
+ constexpr const WCHAR* kCanvasClassName = L"SUMATRA_PDF_CANVAS";
+ 
+-constexpr const WCHAR* kSumatraWindowTitleW = L"SumatraPDF";
++constexpr const WCHAR* kSumatraWindowTitleW = L"书树 · ShuPDF";
+ 
+ // used to show it in debug, but is not very useful,
+ // so always disable
+@@ -1202,6 +1202,9 @@ void ControllerCallbackHandler::RequestPredictiveRendering(DisplayModel* dm, int
+     if (!dm) {
+         return;
+     }
++    if (dm->deferPredictionUntilMs && GetTickCount64() < dm->deferPredictionUntilMs) {
++        return;
++    }
+     gRenderCache->RequestPredictiveRendering(dm, originPageNo, pages, nPages);
+ }
+ 
+@@ -1886,10 +1889,10 @@ static void SetFrameTitleForTab(WindowTab* tab, bool needRefresh) {
+ 
+     TempStr s;
+     if (!IsUIRtl()) {
+-        s = fmt("%s %s- %s", titlePath, docTitle, Str(kSumatraWindowTitle));
++        s = fmt("%s %s- %s", titlePath, docTitle, StrL("书树 · ShuPDF"));
+     } else {
+         // explicitly revert the title, so that filenames aren't garbled
+-        s = fmt("%s %s- %s", Str(kSumatraWindowTitle), docTitle, titlePath);
++        s = fmt("%s %s- %s", StrL("书树 · ShuPDF"), docTitle, titlePath);
+     }
+     if (needRefresh && tab->ctrl) {
+         // TODO: this isn't visible when tabs are used
+@@ -2166,6 +2169,15 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+     InvalidateFindForDocumentChange(win);
+ 
+     EngineBase* engine = tab->GetEngine();
++    // Rely on the actual image engine, not just an archive extension.
++    // A .fb2.zip is a book, and a lone JPEG stays an image.
++    bool comic = engine && (engine->kind == kindEngineComicBooks || engine->kind == kindEngineImageDir);
++    FileType bookType = engine && !comic ? GuessFileTypeFromName(path, true) : FileType::Unknown;
++    bool ebook = bookType == FileType::Epub || bookType == FileType::Mobi || bookType == FileType::Fb2 ||
++                 bookType == FileType::Fb2z || bookType == FileType::PalmDoc || bookType == FileType::Lit;
++    if (dmForToc) {
++        dmForToc->bookPageTurns = comic || ebook;
++    }
+     if (engine) {
+         engine->hideAnnotations = tab->hideAnnotations;
+         float imageZoom = gSettings->imageUI.defaultZoomFloat;
+@@ -2177,7 +2189,13 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+         if (!fs) {
+             displayMode = DisplayModeForNewDocument(path, engine);
+             zoomVirtual = ZoomForNewDocument(path, engine, zoomVirtual);
+-            if (ShouldUsePageAspect(path)) {
++            if ((comic && len(gSettings->comicBookUI.defaultDisplayMode) == 0) ||
++                (ebook && len(gSettings->eBookUI.defaultDisplayMode) == 0)) {
++                displayMode = DisplayMode::Facing;
++                if (!comic || gSettings->comicBookUI.defaultZoomFloat == 0) {
++                    zoomVirtual = kZoomFitPage;
++                }
++            } else if (ShouldUsePageAspect(path)) {
+                 ApplyPageAspectView(engine, &displayMode, &zoomVirtual);
+             }
+         }
+@@ -2268,12 +2286,12 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+             // it: a remembered `false` is indistinguishable from "never
+             // chosen", so it must not overrule the document. Only a
+             // remembered `true` is restored on top. Anything that says
+-            // nothing falls back to the manga-mode default.
++            // nothing uses a per-document default without changing global preferences.
+             bool declared = dm->GetEngine()->preferredLayout.r2lDeclared;
+             if (fs && (fs->displayR2L || !declared)) {
+                 dm->SetDisplayR2L(fs->displayR2L);
+             } else if (!fs && !declared) {
+-                dm->SetDisplayR2L(gSettings->comicBookUI.cbxMangaMode);
++                dm->SetDisplayR2L(comic || (!ebook && gSettings->comicBookUI.cbxMangaMode));
+             }
+             if (prevCtrl && prevCtrl->AsFixed() && str::Eq(win->ctrl->GetFilePath(), prevCtrl->GetFilePath())) {
+                 gRenderCache->KeepForDisplayModel(prevCtrl->AsFixed(), dm);
+@@ -5187,11 +5205,27 @@ void UpdateDocumentColors() {
+     bool grayscale = gSettings->fixedPageUI.grayscale;
+     int nightLight = NightLightStrength();
+ 
++    static bool mdReading = GetEnvironmentVariableW(L"SHUPDF_MD", nullptr, 0) > 0;
++    static Color lastMdBg = kColWhite;
++    Color mdBg = ThemeWindowBackgroundColor();
++    bool mdChanged = mdReading && mdBg != lastMdBg;
++    lastMdBg = mdBg;
+     if ((text == gRenderCache->textColor) && (bg == gRenderCache->backgroundColor) &&
+         (link == gRenderCache->linkColor) && preservePdfImages == s_lastPreservePdfImages &&
+         documentColorsFollowTheme == s_lastDocumentColorsFollowTheme &&
+         grayscale == AtomicBoolGet(&gRenderCache->grayscalePageColors) &&
+         nightLight == AtomicIntGet(&gRenderCache->nightLight)) {
++        // The app theme can change while PDF colors stay fixed.
++        if (mdChanged) {
++            for (MainWindow* win : gWindows) {
++                for (WindowTab* tab : win->Tabs()) {
++                    MarkdownModel* md = tab->AsMarkdown();
++                    if (md && !md->isHtml && !md->readSource) {
++                        md->UpdateTheme();
++                    }
++                }
++            }
++        }
+         return; // colors didn't change
+     }
+     s_lastPreservePdfImages = preservePdfImages;
+@@ -5436,7 +5470,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool
+         }
+         HideCanvasScrollbars(win);
+         win->RedrawAllIncludingNonClient();
+-        HwndSetText(win->hwndFrame, Str(kSumatraWindowTitle));
++        HwndSetText(win->hwndFrame, StrL("书树 · ShuPDF"));
+         ReportIf(win->TabCount() != 0 || win->CurrentTab());
+     }
+ 
+@@ -12063,6 +12097,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+                 return 0;
+             }
+             int n = GetCommandIntArg(cmd, kCmdArgN, 1);
++            static bool reading = GetEnvironmentVariableW(L"SHUPDF_READING", nullptr, 0) > 0;
++            auto* model = reading ? win->AsFixed() : nullptr;
++            bool rapid = false;
++            if (model && IsContinuous(model->GetDisplayMode())) {
++                u64 now = GetTickCount64();
++                rapid = model->lastPageTurnMs && now - model->lastPageTurnMs < 140;
++                model->lastPageTurnMs = now;
++                if (rapid && SetTimer(win->hwndCanvas, kShuPredictTimer, 140, nullptr)) {
++                    model->deferPredictionUntilMs = now + 120;
++                }
++            }
+             for (int i = 0; i < n; i++) {
+                 if (cmdId == CmdGoToPrevPage) {
+                     ctrl->GoToPrevPage();
+@@ -12070,6 +12115,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+                     ctrl->GoToNextPage();
+                 }
+             }
++            if (rapid && win->AsFixed() == model) {
++                gRenderCache->AbortOffscreenRendering(model);
++            }
+             OnDocumentVerticalScrollIntent(win, cmdId == CmdGoToNextPage);
+             ReadAloudOnUserViewChanged(win);
+             break;
+@@ -12297,7 +12345,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+             break;
+ 
+         case CmdCheckUpdate:
+-            StartAsyncUpdateCheck(win, UpdateCheck::UserInitiated);
++            MessageBoxW(win->hwndFrame, L"书树 · ShuPDF 1.0.4\n本地便携版不通过 SumatraPDF 更新。", L"ShuPDF", MB_OK);
+             break;
+ 
+         case CmdInstallPrereleaseUpdate:
+@@ -17824,6 +17872,17 @@ static void InstallSumatraCrashHandler(bool localOnly) {
+ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevInstance*/, _In_ LPSTR /*lpCmdLine*/,
+                      _In_ int /*nCmdShow*/) {
+     InitStartupTiming();
++    // Portable reader defaults. A launcher can still opt out for comparisons.
++    if (!GetEnvironmentVariableW(L"SHUPDF_NO_DEFAULTS", nullptr, 0)) {
++        const WCHAR* features[] = {L"SHUPDF_DXGI",       L"SHUPDF_FLIP",    L"SHUPDF_FASTSTART",
++                                   L"SHUPDF_ZOOM_CACHE", L"SHUPDF_BANDS",   L"SHUPDF_SMOOTH_ZOOM",
++                                   L"SHUPDF_TRIM_TILES", L"SHUPDF_READING", L"SHUPDF_TRIM_BACKGROUND",
++                                   L"SHUPDF_MD"};
++        for (const WCHAR* feature : features) {
++            SetEnvironmentVariableW(feature, L"1");
++        }
++    }
++    SetCurrentProcessExplicitAppUserModelID(L"ShuPDF.Reader.Beta");
+     int exitCode = 1; // by default it's error
+     int nWithDde = 0;
+     MainWindow* win = nullptr;
+@@ -17910,6 +17969,13 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
+         StartPerfLog();
+     }
+     ApplyHtmlBackendFlag(flags.htmlBackend);
++    if (len(flags.appdataDir) == 0 && !flags.forTesting) {
++        TempStr dir = path::JoinTemp(GetSelfExeDirTemp(), StrL("profile"));
++        if ((!dir::Exists(dir) && !dir::CreateAll(dir)) || !dir::HasWriteAccess(dir)) {
++            dir = path::JoinTemp(GetSpecialFolderTemp(CSIDL_LOCAL_APPDATA, true), StrL("ShuPDF"));
++        }
++        SetAppDataDir(dir);
++    }
+     if (flags.appdataDir) {
+         // a path we can't create (e.g. pasted with a stray quote) falls back to the default
+         Str dir = path::NormalizeTemp(flags.appdataDir);
+@@ -18185,6 +18251,24 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
+     LogStartupTime(StrL("settings-load-begin"));
+     LoadSettings();
+     UpdateSettings(flags);
++    // Local upgrade only. Preserve chapter bookmarks and all later per-book choices.
++    if (HasPermission(Perm::SavePreferences) && gSettings->rememberStatePerDocument && !flags.forTesting) {
++        TempStr pending = path::JoinTemp(GetAppDataDirTemp(), StrL("ShuPDF-upgrade-epub"));
++        if (file::Exists(pending)) {
++            auto* history = FileHistoryStates();
++            for (int i = 0; history && i < len(*history); ++i) {
++                FileState* entry = (*history)[i];
++                if (str::EndsWithI(entry->filePath, StrL(".epub")) &&
++                    IsContinuous(DisplayModeFromString(entry->displayMode, DisplayMode::Automatic)) &&
++                    ZoomFromString(entry->zoom, kInvalidZoom) == kZoomFitWidth) {
++                    str::ReplaceWithCopy(&entry->displayMode, DisplayModeToString(DisplayMode::Facing));
++                    str::ReplaceWithCopy(&entry->zoom, StrL("fit page"));
++                }
++            }
++            ScheduleSaveSettings();
++            file::Delete(pending);
++        }
++    }
+     LogStartupTime(StrL("settings-load-end"));
+ 
+     // UpdateDocumentColors() keeps it in sync after this
+@@ -18192,6 +18276,7 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
+     AtomicIntSet(&gRenderCache->nightLight, NightLightStrength());
+ 
+     SetCurrentLang(flags.lang ? flags.lang : gSettings->uiLanguage);
++    LogStartupTime(StrL("lang-ready"));
+     if (flags.showPrintersDialog) {
+         // -console / -silent: list to stdout only, no dialog window (#5810)
+         ShowPrintersDialog(flags.silent || flags.showConsole);
+@@ -18590,7 +18675,9 @@ ContinueOpenWindow:
+             }
+             continue;
+         }
++        LogStartupTime(StrL("doc-start"));
+         win = LoadOnStartup(path, flags, !openedCmdLineFile);
++        LogStartupTime(StrL("doc-ready"));
+         if (!win) {
+             exitCode++;
+             continue;
+@@ -18700,7 +18787,7 @@ ContinueOpenWindow:
+     //  \Documents is a good directory to use
+     ChangeCurrDirToDocuments();
+ 
+-    StartAsyncUpdateCheck(win, UpdateCheck::Automatic);
++    // The upstream updater would replace this portable fork.
+ 
+     if (IsDebuggerPresent()) {
+         // helps when running from 10x under debugger
+diff --git a/src/SumatraPDF.rc b/src/SumatraPDF.rc
+index c59b446..8418d76 100644
+--- a/src/SumatraPDF.rc
++++ b/src/SumatraPDF.rc
+@@ -28,8 +28,8 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+ //
+ 
+ VS_VERSION_INFO VERSIONINFO
+- FILEVERSION VER_RESOURCE
+- PRODUCTVERSION VER_RESOURCE
++ FILEVERSION 1,0,4,0
++ PRODUCTVERSION 1,0,4,0
+  FILEFLAGSMASK 0x0L
+ #ifdef _DEBUG
+  FILEFLAGS 0x1L
+@@ -44,12 +44,12 @@ BEGIN
+     BEGIN
+         BLOCK "040904E4"
+         BEGIN
+-            VALUE "FileDescription", kAppName
+-            VALUE "FileVersion", VER_RESOURCE_STR
++            VALUE "FileDescription", "ShuPDF"
++            VALUE "FileVersion", "1.0.4"
+             VALUE "LegalCopyright", kCopyrightStr
+-            VALUE "ProductName", kAppName
+-            VALUE "ProductVersion", VER_RESOURCE_STR
+-            VALUE "CompanyName", kPublisherStr
++            VALUE "ProductName", "ShuPDF"
++            VALUE "ProductVersion", "1.0.4"
++            VALUE "CompanyName", "ShuPDF"
+         END
+     END
+     BLOCK "VarFileInfo"
+@@ -75,11 +75,12 @@ IDR_EMBEDDED_PAK        RCDATA               QM(EMBEDDED_PAK)
+ 
+ // Icon with lowest ID value placed first to ensure application icon
+ // remains consistent on all systems.
+-IDI_SUMATRAPDF          ICON "gfx\\SumatraPDF-smaller.ico"
++2401                    RCDATA "ShuTree.bgra"
++IDI_SUMATRAPDF          ICON "ShuTree.ico"
+ // for compath with pre 3.4 registry association for pre-win10
+ // have icon as ,1, which is index of this icon. unless we delete
+ // those old registry on install, the icon would change
+-2                       ICON "gfx\\SumatraPDF-smaller.ico"
++2                       ICON "ShuTree.ico"
+ // Document-type icons (resource id = registry DefaultIcon ,-N). See RegisterForOpenWith.
+ 3                       ICON "gfx\\epub-32bit.ico"
+ 4                       ICON "gfx\\cbx-32bit.ico"
+diff --git a/src/TableOfContents.cpp b/src/TableOfContents.cpp
+index 6e5f1c6..a9bc7b7 100644
+--- a/src/TableOfContents.cpp
++++ b/src/TableOfContents.cpp
+@@ -733,7 +733,12 @@ void LoadTocTree(MainWindow* win) {
+ 
+     UpdateControlsColors(win);
+     SetInitialExpandState(tocTree->root, tab->tocState);
+-    AutoExpandTopLevelItems(outline);
++    // Two volumes can still contain thousands of pages. Respect the folder
++    // defaults and the reader's own expansion state in image collections.
++    auto* engine = tab->GetEngine();
++    if (!engine || (engine->kind != kindEngineComicBooks && engine->kind != kindEngineImageDir)) {
++        AutoExpandTopLevelItems(outline);
++    }
+ 
+     treeView->onCustomDraw = MkFunc1Void(OnTocCustomDraw);
+     treeView->onMeasureLines = MkFunc1Void(OnTocMeasureLines);
+diff --git a/src/Tabs.cpp b/src/Tabs.cpp
+index 14fc557..d2deccf 100644
+--- a/src/Tabs.cpp
++++ b/src/Tabs.cpp
+@@ -702,6 +702,23 @@ static NO_INLINE void VerifyWindowTab(MainWindow* win, WindowTab* tdata) {
+     ReportIf(tdata->canvasRc != win->canvasRc);
+ }
+ 
++void ShuTrimPdfStore(EngineBase* engine);
++
++// Resolve live tabs at dispatch time: a tab may have moved, closed or become active again.
++static void CALLBACK ShuTrimBackground(HWND hwnd, UINT, UINT_PTR id, DWORD) {
++    KillTimer(hwnd, id);
++    MainWindow* win = FindMainWindowByHwnd(hwnd);
++    if (!win || !IsMainWindowValidAndNotClosing(win)) {
++        return;
++    }
++    for (WindowTab* tab : win->Tabs()) {
++        DisplayModel* dm = tab->AsFixed();
++        if (dm && dm != win->AsFixed() && AtomicBoolGet(&dm->backgroundTab)) {
++            ShuTrimPdfStore(dm->GetEngine());
++        }
++    }
++}
++
+ // Must be called when the active tab is losing selection.
+ // This happens when a new document is loaded or when another tab is selected.
+ void SaveCurrentWindowTab(MainWindow* win) {
+@@ -719,6 +736,11 @@ void SaveCurrentWindowTab(MainWindow* win) {
+     CloseConfigureView(win);
+     if (DisplayModel* dm = win->AsFixed()) {
+         AtomicBoolSet(&dm->backgroundTab, true);
++        static bool trim = GetEnvironmentVariableW(L"SHUPDF_TRIM_BACKGROUND", nullptr, 0) > 0;
++        if (trim && win->hwndFrame) {
++            constexpr UINT_PTR kShuTrimTimer = 0x5349;
++            SetTimer(win->hwndFrame, kShuTrimTimer, 1200, ShuTrimBackground);
++        }
+     }
+     HideSelectionToolbar(win);
+     ReadingAutoScrollHideBar(win);
+diff --git a/src/base/Pixmap.cpp b/src/base/Pixmap.cpp
+index 769cb45..10f8fbf 100644
+--- a/src/base/Pixmap.cpp
++++ b/src/base/Pixmap.cpp
+@@ -450,8 +450,22 @@ Pixmap* PixmapFromHICON(HICON hicon) {
+ 
+ static bool BlitPixmapRegionComposited(Pixmap* p, HDC hdc, Rect target, Rect source);
+ 
++static thread_local bool gQuickPreview = false;
++
++bool BlitPixmapPreview(Pixmap* p, HDC hdc, Rect target, Rect source) {
++    bool prev = gQuickPreview;
++    int mode = GetStretchBltMode(hdc);
++    gQuickPreview = true;
++    bool ok = BlitPixmapRegion(p, hdc, target, source);
++    gQuickPreview = prev;
++    if (mode) {
++        SetStretchBltMode(hdc, mode);
++    }
++    return ok;
++}
++
+ static void SetBlitStretchMode(HDC hdc) {
+-    if (IsPrinterDC(hdc)) {
++    if (gQuickPreview || IsPrinterDC(hdc)) {
+         SetStretchBltMode(hdc, COLORONCOLOR);
+         return;
+     }
+diff --git a/src/base/Pixmap.h b/src/base/Pixmap.h
+index 7657a78..3e37418 100644
+--- a/src/base/Pixmap.h
++++ b/src/base/Pixmap.h
+@@ -78,6 +78,7 @@ Pixmap* AllocPixmapDIB(int w, int h);
+ Pixmap* PixmapFromHICON(HICON);
+ bool BlitPixmap(Pixmap* p, HDC hdc, Rect target);
+ bool BlitPixmapAlpha(Pixmap* p, HDC hdc, Rect target);
++bool BlitPixmapPreview(Pixmap* p, HDC hdc, Rect target, Rect source);
+ bool BlitPixmapRegion(Pixmap* p, HDC hdc, Rect target, Rect source);
+ bool BlitPixmapDibBits(const Pixmap* p, HDC hdc, Rect target, Rect source);
+ Pixmap* PixmapFromHBITMAP(HBITMAP hbmp, Size size, HANDLE hMap = nullptr);
+diff --git a/src/shared/DisplayModel.cpp b/src/shared/DisplayModel.cpp
+index 0edac14..44f8628 100644
+--- a/src/shared/DisplayModel.cpp
++++ b/src/shared/DisplayModel.cpp
+@@ -3245,7 +3245,7 @@ void DisplayModel::ChangeStartPage(int newStartPage) {
+    coordinates of a current view into that large sheet, calculate which
+    parts of each page is visible on the screen.
+    Needs to be recalucated after scrolling the view. */
+-void DisplayModel::RecalcVisibleParts() const {
++void DisplayModel::RecalcVisibleParts(VisibleRange* range) const {
+     ReportIf(!pagesInfo);
+     if (!pagesInfo) {
+         return;
+@@ -3261,6 +3261,12 @@ void DisplayModel::RecalcVisibleParts() const {
+         Rect visiblePart = pageRect.Intersect(viewPort);
+         pageInfo->visibleRatio = 0;
+         if (!visiblePart.IsEmpty() && !pageRect.IsEmpty()) {
++            if (range) {
++                if (!range->first) {
++                    range->first = pageNo;
++                }
++                range->last = pageNo;
++            }
+             pageInfo->visibleRatio =
+                 1.0f * (float)visiblePart.dx * (float)visiblePart.dy / ((float)pageRect.dx * (float)pageRect.dy);
+         }
+@@ -3482,11 +3488,13 @@ bool DisplayModel::IsOverText(Point pt) {
+     return textSelection->IsOverGlyph(pageNo, pos.x, pos.y);
+ }
+ 
+-void DisplayModel::RenderVisibleParts() {
+-    int firstVisiblePage = 0;
+-    int lastVisiblePage = 0;
++thread_local DisplayModel* DisplayModel::wheelZoomModel = nullptr;
+ 
+-    for (int pageNo = 1; pageNo <= PageCount(); ++pageNo) {
++void DisplayModel::RenderVisibleParts(const VisibleRange* range, bool goingUp) {
++    int firstVisiblePage = range ? range->first : 0;
++    int lastVisiblePage = range ? range->last : 0;
++
++    for (int pageNo = 1; !range && pageNo <= PageCount(); ++pageNo) {
+         PageInfo* pageInfo = GetPageInfo(pageNo);
+         if (pageInfo->visibleRatio > 0.0) {
+             ReportIf(!pagesInfo[pageNo - 1].isShown);
+@@ -3509,11 +3517,10 @@ void DisplayModel::RenderVisibleParts() {
+         cb->RequestRendering(this, pageNo);
+     }
+ 
+-    if (gPredictiveRender) {
++    if (gPredictiveRender && wheelZoomModel != this) {
+         // build a chain of pages to prerender (most likely next page first),
+         // then render them one at a time so they don't flood the queue.
+-        // The chain is anchored to lastVisiblePage and stops once it scrolls
+-        // out of view (see RenderCache::RequestPredictiveRendering).
++        // Anchor the chain to the leading edge of the viewport.
+         static_assert(kMaxPredictiveRequests >= 2 * kMaxPageColumns);
+         int pred[kMaxPredictiveRequests];
+         int nPred = 0;
+@@ -3529,6 +3536,7 @@ void DisplayModel::RenderVisibleParts() {
+                 pred[nPred++] = p;
+             }
+         }
++        int ahead = nPred;
+         if (first > 1) {
+             int prevFirst = step ? first - 1 : FirstPageInRow(first - 1);
+             for (int p = first - 1; p >= prevFirst; p--) {
+@@ -3536,7 +3544,12 @@ void DisplayModel::RenderVisibleParts() {
+             }
+         }
+         if (nPred > 0) {
+-            cb->RequestPredictiveRendering(this, lastVisiblePage, pred, nPred);
++            bool backwards = goingUp && IsContinuous(GetDisplayMode()) && !ScrollFollowsRotation();
++            if (backwards && ahead > 0 && ahead < nPred) {
++                std::rotate(pred, pred + ahead, pred + nPred);
++            }
++            int origin = backwards ? firstVisiblePage : lastVisiblePage;
++            cb->RequestPredictiveRendering(this, origin, pred, nPred);
+         }
+     }
+ 
+@@ -4273,11 +4286,14 @@ void DisplayModel::ScrollXBy(int dx) {
+     }
+ }
+ 
+-static void FinishYScroll(DisplayModel* dm, int prevPageNo) {
+-    dm->RecalcVisibleParts();
+-    dm->EnsureMediaBoxesForVisiblePages();
+-    dm->EnsureTrimEmptyMarginsForVisiblePages();
+-    dm->RenderVisibleParts();
++static void FinishYScroll(DisplayModel* dm, int prevPageNo, bool goingUp) {
++    // Reuse the pass that already intersects every page on each display tick.
++    // Measuring or trimming can change the layout, invalidating that range.
++    DisplayModel::VisibleRange range;
++    dm->RecalcVisibleParts(&range);
++    bool measured = dm->EnsureMediaBoxesForVisiblePages();
++    bool trimmed = dm->EnsureTrimEmptyMarginsForVisiblePages();
++    dm->RenderVisibleParts(measured || trimmed ? nullptr : &range, goingUp);
+     dm->cb->UpdateScrollbars(dm, dm->canvasSize);
+     int pageNo = dm->CurrentPageNo();
+     if (pageNo != prevPageNo) {
+@@ -4288,8 +4304,9 @@ static void FinishYScroll(DisplayModel* dm, int prevPageNo) {
+ 
+ void DisplayModel::ScrollYTo(int yOff) {
+     int currPageNo = CurrentPageNo();
++    bool goingUp = yOff < viewPort.y;
+     viewPort.y = yOff;
+-    FinishYScroll(this, currPageNo);
++    FinishYScroll(this, currPageNo, goingUp);
+ }
+ 
+ /* Scroll the doc in y-axis by 'dy'. If 'changePage' is TRUE, automatically
+@@ -4335,7 +4352,7 @@ void DisplayModel::ScrollYBy(int dy, bool changePage) {
+ 
+     currPageNo = CurrentPageNo();
+     viewPort.y = newYOff;
+-    FinishYScroll(this, currPageNo);
++    FinishYScroll(this, currPageNo, newYOff < currYOff);
+ }
+ 
+ // Continuous rows run along the rotated down direction (issue #6337).
+diff --git a/src/shared/DisplayModel.h b/src/shared/DisplayModel.h
+index 9693ae1..171a9e6 100644
+--- a/src/shared/DisplayModel.h
++++ b/src/shared/DisplayModel.h
+@@ -7,6 +7,7 @@
+ #include "SmartMargins.h"
+ 
+ constexpr int kInvalidPageNo = -1;
++constexpr uint kShuPredictTimer = 0x5348;
+ 
+ // edges of a page, for the smart trim of its top and bottom
+ constexpr int kPageEdgeTop = 1;
+@@ -417,8 +418,18 @@ struct DisplayModel : DocController {
+     int LastRowStart() const;
+     void ChangeStartPage(int startPage);
+     Point GetContentStart(int pageNo) const;
+-    void RecalcVisibleParts() const;
+-    void RenderVisibleParts();
++    struct VisibleRange {
++        int first = 0;
++        int last = 0;
++    };
++    void RecalcVisibleParts(VisibleRange* range = nullptr) const;
++    void RenderVisibleParts(const VisibleRange* range = nullptr, bool goingUp = false);
++    // Set once at load so painting never has to probe a file or directory.
++    bool bookPageTurns = false;
++    // UI thread only. Do not predict intermediate scales during a wheel zoom.
++    static thread_local DisplayModel* wheelZoomModel;
++    u64 lastPageTurnMs = 0;
++    u64 deferPredictionUntilMs = 0;
+     void AddNavPoint(bool rememberZoom = false);
+     RectF GetContentBox(int pageNo, float pad = 0) const;
+     void CalcZoomReal(float zoomVirtual);
+diff --git a/src/shared/EngineImages.cpp b/src/shared/EngineImages.cpp
+index 5e70d00..be6e79c 100644
+--- a/src/shared/EngineImages.cpp
++++ b/src/shared/EngineImages.cpp
+@@ -2078,6 +2078,9 @@ static bool LoadImageDir(EngineImageDir* e, Str dir) {
+     e->SetFilePath(dir);
+ 
+     DirIter di{dir};
++    // Include chapter subfolders. DirIter skips junctions and symlinks on Windows.
++    // Don't recursively scan a drive root.
++    di.recurse = len(dir) > 3;
+     bool notDir = true;
+     for (DirIterEntry* de : di) {
+         if (de->isDir) {
+@@ -2086,6 +2089,17 @@ static bool LoadImageDir(EngineImageDir* e, Str dir) {
+         auto path = de->filePath;
+         FileType kind = GuessFileTypeFromName(path, notDir);
+         if (IsEngineImageSupportedFileType(kind)) {
++            // Repeated names such as 000.jpg in different volumes are ambiguous.
++            // Use book-wide page numbers in the toolbar and keep names in the tree.
++            if (e->hasPageLabels) {
++                Str relative = path;
++                if (str::TrimPrefix(relative, dir)) {
++                    int prefix = len(relative) > 0 && path::IsSep(relative.s[0]) ? 1 : 0;
++                    if (len(relative) > len(de->name) + prefix) {
++                        e->hasPageLabels = false;
++                    }
++                }
++            }
+             e->pageFileNames.Append(path);
+         }
+     }
+@@ -2117,7 +2131,7 @@ static bool LoadImageDir(EngineImageDir* e, Str dir) {
+ }
+ 
+ TempStr EngineImageDir::GetPageLabelTemp(int pageNo) const {
+-    if (pageNo < 1 || pageCount < pageNo) {
++    if (!hasPageLabels || pageNo < 1 || pageCount < pageNo) {
+         return EngineBase::GetPageLabelTemp(pageNo);
+     }
+ 
+@@ -2135,6 +2149,9 @@ TempStr EngineImageDir::GetPageLabelTemp(int pageNo) const {
+ }
+ 
+ int EngineImageDir::GetPageByLabel(Str label) const {
++    if (!hasPageLabels) {
++        return EngineBase::GetPageByLabel(label);
++    }
+     for (int i = 0; i < len(pageFileNames); i++) {
+         Str pagePath = pageFileNames[i];
+         TempStr fileName = path::GetBaseNameTemp(pagePath);
+@@ -2151,31 +2168,16 @@ int EngineImageDir::GetPageByLabel(Str label) const {
+     return EngineBase::GetPageByLabel(label);
+ }
+ 
+-static TocItem* newImageDirTocItem(Arena* arena, TocItem* parent, Str title, int pageNo) {
+-    auto* res = AllocTocItem(arena, title, pageNo);
+-    res->parent = parent;
+-    return res;
+-};
+-
+-TocTree* EngineImageDir::GetToc() {
+-    if (tocTree) {
+-        return tocTree;
++// Only use paths returned by the directory iterator, never archive members,
++// when copying a directory. Keep identical page names in different volumes.
++static Str ImageDirRelativePath(Str root, Str file) {
++    if (!str::TrimPrefix(file, root)) {
++        return {};
+     }
+-    TempStr label = GetPageLabelTemp(1);
+-    TocItem* root = newImageDirTocItem(arena, nullptr, label, 1);
+-    root->id = 1;
+-    TocItem* tail = root;
+-    for (int i = 2; i <= PageCount(); i++) {
+-        label = GetPageLabelTemp(i);
+-        TocItem* item = newImageDirTocItem(arena, nullptr, label, i);
+-        item->id = i;
+-        tail->next = item;
+-        tail = item;
++    while (len(file) > 0 && path::IsSep(file.s[0])) {
++        file = Str(file.s + 1, len(file) - 1);
+     }
+-    auto* realRoot = AllocTocItem(arena, {}, 0);
+-    realRoot->child = root;
+-    tocTree = AllocTocTree(arena, realRoot);
+-    return tocTree;
++    return file;
+ }
+ 
+ bool EngineImageDir::SaveFileAs(Str dstPath) {
+@@ -2185,9 +2187,12 @@ bool EngineImageDir::SaveFileAs(Str dstPath) {
+         return false;
+     }
+     for (Str pathOld : pageFileNames) {
+-        TempStr fileName = path::GetBaseNameTemp(pathOld);
+-        TempStr pathNew = path::JoinTemp(dstPath, fileName);
+-        ok = ok && file::Copy(pathNew, pathOld, true);
++        Str relative = ImageDirRelativePath(FilePath(), pathOld);
++        if (len(relative) == 0) {
++            return false;
++        }
++        TempStr pathNew = path::JoinTemp(dstPath, relative);
++        ok = ok && dir::CreateForFile(pathNew) && file::Copy(pathNew, pathOld, true);
+     }
+     return ok;
+ }
+@@ -2531,19 +2536,19 @@ static void TocAppendChild(CbxTocFolder& parent, TocItem* child) {
+ // shared by every file (e.g. all images in "images/") is stripped so a
+ // single-folder comic stays a flat list. Remaining chapter folders become
+ // tree nodes; clicking a folder goes to its first page.
+-static TocItem* BuildCbxFolderToc(Arena* arena, const Vec<Archive::FileInfo*>& files) {
+-    int nFiles = len(files);
++template <typename PagePath>
++static TocItem* BuildImageFolderToc(Arena* arena, int nFiles, PagePath pagePath) {
+     if (nFiles <= 0) {
+         return nullptr;
+     }
+ 
+     Str firstParts[kMaxArchivePathParts];
+-    int firstN = SplitArchivePath(files[0]->name, firstParts, kMaxArchivePathParts);
++    int firstN = SplitArchivePath(pagePath(0), firstParts, kMaxArchivePathParts);
+     int common = firstN > 0 ? firstN - 1 : 0;
+-    bool anyFolder = false;
++    int deepest = 0;
+     for (int i = 0; i < nFiles; i++) {
+         Str parts[kMaxArchivePathParts];
+-        int n = SplitArchivePath(files[i]->name, parts, kMaxArchivePathParts);
++        int n = SplitArchivePath(pagePath(i), parts, kMaxArchivePathParts);
+         int nDir = n > 0 ? n - 1 : 0;
+         int m = common < nDir ? common : nDir;
+         for (int k = 0; k < m; k++) {
+@@ -2553,11 +2558,9 @@ static TocItem* BuildCbxFolderToc(Arena* arena, const Vec<Archive::FileInfo*>& f
+             }
+         }
+         common = m;
+-        if (nDir > common) {
+-            anyFolder = true;
+-        }
++        deepest = std::max(deepest, nDir);
+     }
+-    if (!anyFolder) {
++    if (deepest <= common) {
+         return nullptr;
+     }
+ 
+@@ -2569,7 +2572,7 @@ static TocItem* BuildCbxFolderToc(Arena* arena, const Vec<Archive::FileInfo*>& f
+ 
+     for (int i = 0; i < nFiles; i++) {
+         Str parts[kMaxArchivePathParts];
+-        int n = SplitArchivePath(files[i]->name, parts, kMaxArchivePathParts);
++        int n = SplitArchivePath(pagePath(i), parts, kMaxArchivePathParts);
+         if (n <= common) {
+             continue;
+         }
+@@ -2582,7 +2585,10 @@ static TocItem* BuildCbxFolderToc(Arena* arena, const Vec<Archive::FileInfo*>& f
+ 
+         for (int k = common + match; k < nDir; k++) {
+             TocItem* folder = AllocTocItem(arena, parts[k], i + 1);
+-            folder->isOpenDefault = true;
++            // Expose the volume list, leaving individual page names collapsed.
++            if (depth > 0) {
++                stack[depth].item->isOpenDefault = true;
++            }
+             folder->id = ++idCounter;
+             TocAppendChild(stack[depth], folder);
+             stack[++depth] = {folder, &folder->child, parts[k]};
+@@ -2600,6 +2606,38 @@ static TocItem* BuildCbxFolderToc(Arena* arena, const Vec<Archive::FileInfo*>& f
+     return realRoot;
+ }
+ 
++static TocItem* newImageDirTocItem(Arena* arena, TocItem* parent, Str title, int pageNo) {
++    auto* res = AllocTocItem(arena, title, pageNo);
++    res->parent = parent;
++    return res;
++};
++
++TocTree* EngineImageDir::GetToc() {
++    if (tocTree) {
++        return tocTree;
++    }
++    auto pagePath = [&](int i) { return ImageDirRelativePath(FilePath(), pageFileNames[i]); };
++    if (auto* folders = BuildImageFolderToc(arena, PageCount(), pagePath)) {
++        tocTree = AllocTocTree(arena, folders);
++        return tocTree;
++    }
++    TempStr label = GetPageLabelTemp(1);
++    TocItem* root = newImageDirTocItem(arena, nullptr, label, 1);
++    root->id = 1;
++    TocItem* tail = root;
++    for (int i = 2; i <= PageCount(); i++) {
++        label = GetPageLabelTemp(i);
++        TocItem* item = newImageDirTocItem(arena, nullptr, label, i);
++        item->id = i;
++        tail->next = item;
++        tail = item;
++    }
++    auto* realRoot = AllocTocItem(arena, {}, 0);
++    realRoot->child = root;
++    tocTree = AllocTocTree(arena, realRoot);
++    return tocTree;
++}
++
+ bool EngineCbx::FinishLoading() {
+     ReportIf(!cbxArchive);
+     if (!cbxArchive) {
+@@ -2735,7 +2773,7 @@ bool EngineCbx::FinishLoading() {
+             tocFromComicInfo = true;
+         }
+     } else {
+-        TocItem* folderRoot = BuildCbxFolderToc(arena, files);
++        TocItem* folderRoot = BuildImageFolderToc(arena, pageCount, [&](int i) { return files[i]->name; });
+         if (folderRoot) {
+             tocTree = AllocTocTree(arena, folderRoot);
+         } else {
+diff --git a/src/shared/EngineMupdf.cpp b/src/shared/EngineMupdf.cpp
+index e5d3982..35fdf9c 100644
+--- a/src/shared/EngineMupdf.cpp
++++ b/src/shared/EngineMupdf.cpp
+@@ -245,6 +245,22 @@ EngineMupdf* AsEngineMupdf(EngineBase* engine) {
+     return (EngineMupdf*)engine;
+ }
+ 
++// Best effort only. Never wait for an in-flight render or document operation on tab switch.
++void ShuTrimPdfStore(EngineBase* engine) {
++    EngineMupdf* e = AsEngineMupdf(engine);
++    if (!e || !e->renderLock.TryLock()) {
++        return;
++    }
++    if (e->docLock.TryLock()) {
++        if (e->pdfdoc) {
++            // MuPDF uses a percentage of the configured limit. Target 153.6 MiB to preserve recent decodes.
++            fz_shrink_store(e->Ctx(), 60);
++        }
++        e->docLock.Unlock();
++    }
++    e->renderLock.Unlock();
++}
++
+ bool EngineMupdfHeadingTocPending(EngineBase* engine) {
+     EngineMupdf* e = AsEngineMupdf(engine);
+     return e && e->HeadingTocPending();
+@@ -8166,7 +8182,10 @@ static FzPageInfo* GetFzPageInfoLocked(const PageRenderScope& scope, Location lo
+         return pageInfo;
+     }
+ 
+-    pageInfo->fullyLoaded = true;
++    // A cancelled render must not publish an empty image list for future zooms.
++    if (cookie && cookie->abort) {
++        return nullptr;
++    }
+ 
+     fz_stext_page* stext = nullptr;
+     fz_var(stext);
+@@ -8179,14 +8198,22 @@ static FzPageInfo* GetFzPageInfoLocked(const PageRenderScope& scope, Location lo
+         stext = NewStextPage(ctx, page, &opts, cookie, StextRun::Contents, list);
+         // a list built before the chapter's layout finished is empty, while the
+         // page would already run with content: don't cache that as the text
+-        if (list && stext && !stext->first_block) {
++        if (list && stext && !stext->first_block && !(cookie && cookie->abort)) {
+             fz_drop_stext_page(ctx, stext);
++            stext = nullptr;
+             stext = NewStextPage(ctx, page, &opts, cookie, StextRun::Contents, nullptr);
+         }
+     }
+     fz_catch(ctx) {
+         fz_report_error(ctx);
+     }
++    // No links or images have been attached yet. Discard partial structured
++    // text here so the next full load can retry without duplicating elements.
++    if (cookie && cookie->abort) {
++        fz_drop_stext_page(ctx, stext);
++        return nullptr;
++    }
++    pageInfo->fullyLoaded = true;
+     fz_link* link = nullptr;
+     fz_try(ctx) {
+         link = fz_load_links(ctx, page);
+diff --git a/src/shared/FileThumbnailsCommon.cpp b/src/shared/FileThumbnailsCommon.cpp
+index 54cc06a..ad1197a 100644
+--- a/src/shared/FileThumbnailsCommon.cpp
++++ b/src/shared/FileThumbnailsCommon.cpp
+@@ -29,6 +29,11 @@ TempStr GetThumbnailPathTemp(Str filePath) {
+         // ignore the drive letter, if it might change
+         path.s[0] = '?';
+     }
++    // Full covers have a separate cache key: old cropped previews must never
++    // satisfy the background worker's file-exists check.
++    if (ThumbnailsAreFullPage()) {
++        path = str::JoinTemp(StrL("cover-v1:"), path);
++    }
+     CalcMD5Digest(path, digest);
+     TempStr fingerPrint = str::MemToHexTemp(Str((const char*)digest, dimofi(digest)));
+ 
+@@ -115,12 +120,6 @@ bool PixmapIsEmpty(const Pixmap* px) {
+     return !px || px->width <= 0 || px->height <= 0 || !px->data;
+ }
+ 
+-#if defined(SUMATRA_NG)
+-constexpr bool kThumbnailsFullPageDefault = true;
+-#else
+-constexpr bool kThumbnailsFullPageDefault = false;
+-#endif
+-
+ bool ThumbnailsShowLastRead() {
+     return gSettings && str::EqI(gSettings->thumbnailsType, StrL("lastread"));
+ }
+@@ -136,14 +135,17 @@ bool ThumbnailsAreFullPage() {
+     if (str::EqI(type, StrL("legacy"))) {
+         return false;
+     }
+-    return kThumbnailsFullPageDefault;
++    return true;
+ }
+ 
++// Keep the same pixel budget for portrait and landscape previews.
++constexpr int kPreviewScale = 4;
++
+ Size ThumbnailFrameSize() {
+     if (ThumbnailsAreFullPage()) {
+-        return Size(kThumbnailFullDx, kThumbnailFullDy);
++        return Size(kThumbnailFullDx * kPreviewScale, kThumbnailFullDy * kPreviewScale);
+     }
+-    return Size(kThumbnailLegacyDx, kThumbnailLegacyDy);
++    return Size(kThumbnailLegacyDx * kPreviewScale, kThumbnailLegacyDy * kPreviewScale);
+ }
+ 
+ // the size a thumbnail is drawn at: scaled to fit the frame, keeping its aspect
+@@ -166,9 +168,12 @@ bool ThumbnailSizeMatchesType(Size sz) {
+         return false;
+     }
+     if (ThumbnailsAreFullPage()) {
+-        return sz.dx <= kThumbnailFullDx && sz.dy <= kThumbnailFullDy;
++        Size full = ThumbnailFrameSize();
++        // Some renderers round a fractional page boundary up by one pixel.
++        return sz.dx <= full.dx + 1 && sz.dy <= full.dy + 1;
+     }
+-    return sz.dx == kThumbnailLegacyDx && sz.dy <= kThumbnailLegacyDy;
++    Size frame = ThumbnailFrameSize();
++    return (sz.dx == frame.dx && sz.dy <= frame.dy) || (sz.dx == kThumbnailLegacyDx && sz.dy <= kThumbnailLegacyDy);
+ }
+ 
+ // width and height from the IHDR chunk that follows the 8-byte signature;
+diff --git a/src/shared/MarkdownToc.cpp b/src/shared/MarkdownToc.cpp
+index 77804a5..2fa7cce 100644
+--- a/src/shared/MarkdownToc.cpp
++++ b/src/shared/MarkdownToc.cpp
+@@ -527,9 +527,13 @@ Str CodeRunJs() {
+ // page colors follow the document color mode: ThemePageRenderColors gives
+ // black-on-white (or FixedPageUI overrides) when DocumentColorsFollowTheme
+ // is off and theme-derived page colors when it's on
+-MarkdownColors GetMarkdownColors() {
++static MarkdownColors MarkdownPalette(bool followApp) {
+     MarkdownColors c;
+     Color fg = ThemePageRenderColors(c.bg);
++    if (followApp && c.bg == kColWhite && fg == kColBlack && !IsLightColor(ThemeWindowBackgroundColor())) {
++        c.bg = ThemeWindowBackgroundColor();
++        fg = ThemeWindowTextColor();
++    }
+     bool dark = !IsLightColor(c.bg);
+     bool isDefault = (c.bg == kColWhite) && (fg == kColBlack);
+     // the default black-on-white gets the classic GitHub palette
+@@ -540,16 +544,32 @@ MarkdownColors GetMarkdownColors() {
+     c.codeBg = isDefault ? MkRgb(0xf6, 0xf8, 0xfa) : AccentColor(c.bg, 8);
+     c.mark = dark ? MkRgb(0xe6, 0xc2, 0x29) : MkRgb(0xff, 0xf8, 0xc5);
+     c.markFg = dark ? MkRgb(0x1f, 0x23, 0x28) : c.fg;
++    if (followApp && !ThemeUsesHighContrastColors() && (isDefault || (dark && c.bg == ThemeWindowBackgroundColor()))) {
++        c.bg = dark ? MkRgb(29, 30, 28) : MkRgb(250, 248, 242);
++        c.fg = dark ? MkRgb(226, 222, 210) : MkRgb(37, 35, 31);
++        c.link = dark ? MkRgb(228, 146, 126) : MkRgb(146, 53, 42);
++        c.border = dark ? MkRgb(105, 103, 95) : MkRgb(183, 175, 155);
++        c.codeBg = dark ? MkRgb(40, 42, 39) : MkRgb(241, 238, 227);
++    }
+     return c;
+ }
+ 
+-static TempStr MarkdownPageCssTemp() {
+-    MarkdownColors c = GetMarkdownColors();
++MarkdownColors GetMarkdownColors() {
++    return MarkdownPalette(false);
++}
++
++static TempStr MarkdownPageCssTemp(bool followApp = false) {
++    MarkdownColors c = MarkdownPalette(followApp);
+     bool dark = !IsLightColor(c.bg);
+     TempStr cssVars =
+         fmt("--bg:%s; --fg:%s; --link:%s; --muted:%s; --border:%s; --code-bg:%s; --mark:%s; --mark-fg:%s;",
+             ColorToCssTemp(c.bg), ColorToCssTemp(c.fg), ColorToCssTemp(c.link), ColorToCssTemp(c.muted),
+             ColorToCssTemp(c.border), ColorToCssTemp(c.codeBg), ColorToCssTemp(c.mark), ColorToCssTemp(c.markFg));
++    if (followApp) {
++        Color ink = IsLightColor(c.bg) ? MkRgb(27, 60, 47) : MkRgb(216, 227, 208);
++        cssVars =
++            str::JoinTemp(cssVars, fmt("--press-ink:%s;", ColorToCssTemp(ThemeUsesHighContrastColors() ? c.fg : ink)));
++    }
+     // code colors: GitHub's light or dark palette
+     Str syntax = dark ? StrL(
+                             "--syntax-comment:#8b949e; --syntax-keyword:#ff7b72; --syntax-string:#a5d6ff; "
+@@ -1051,6 +1071,79 @@ Str ReadModeHtmlPage(Str markdown) {
+     return html.TakeStr();
+ }
+ 
++// Scoped to Markdown in the browser view. User typography overrides are appended last.
++static const char kShuMarkdownCss[] = R"CSS(
++/* The running head is decoration, excluded from search, copying and printing. */
++html { background: var(--bg); scroll-padding-top: 1.4em; }
++body { margin: 0 auto; max-width: 780px; padding: clamp(20px, 3.2vw, 40px) clamp(17px, 5vw, 58px) 12vh;
++  font: 18px/1.88 Georgia, "Noto Serif CJK SC", "Source Han Serif SC", STSong, SimSun, serif;
++  overflow-wrap: anywhere; line-break: strict; }
++.shu-press { display: flex; align-items: center; gap: .5em; user-select: none;
++  border-bottom: 4px double var(--press-ink); padding-bottom: .55em; margin-bottom: 1.45em;
++  color: var(--press-ink); font: bold 20px/1.25 Georgia, STSong, SimSun, serif; }
++.shu-press::before { content: "书"; background: var(--link); color: var(--bg); padding: .18em .22em;
++  font: bold 19px/1 KaiTi, STKaiti, serif; }
++.shu-press i::before { content: "ShuPDF"; font-style: normal; }
++.shu-press::after { content: "M A R K D O W N"; margin-left: auto; font: 11px Georgia, serif; }
++h1,h2,h3,h4,h5,h6 { margin: 1.65em 0 .6em; line-height: 1.4; color: var(--press-ink);
++  border: none; padding: 0; font-weight: 700; text-wrap: pretty; }
++h1 { font-size: 1.82em; }
++body > h1:first-of-type { margin: .72em 0 .62em; text-align: center; font-size: 2.13em; letter-spacing: .045em; }
++h2 { font-size: 1.42em; border-bottom: 1px solid var(--border); padding-bottom: .25em; }
++h2::before { content: ""; display: inline-block; width: .32em; height: .85em; margin-right: .46em;
++  vertical-align: -.02em; background: var(--link); }
++h3 { font-size: 1.17em; }
++p,ul,ol,pre,blockquote,table { margin-block: .96em; }
++body > p { text-align: justify; text-justify: inter-word; }
++ul,ol { padding-inline-start: 1.65em; }
++li + li { margin-top: .25em; }
++li > ul,li > ol { margin-block: .25em; }
++li::marker { color: var(--link); }
++a { text-underline-offset: .22em; text-decoration: underline; text-decoration-thickness: 1px; }
++a:hover { color: var(--press-ink); }
++blockquote { position: relative; margin: 1.35em 0; padding: .7em .8em .7em 2.65em; border: 0;
++  border-block: 1px solid var(--border); color: var(--press-ink);
++  font-family: Georgia, KaiTi, STKaiti, serif; line-height: 1.72; }
++blockquote::before { content: "“"; position: absolute; left: 0; top: .12em; font: bold 3.8em/1 Georgia, serif;
++  color: var(--link); }
++blockquote > :first-child { margin-top: 0; }
++blockquote > :last-child { margin-bottom: 0; }
++hr { border: none; border-top: 3px double var(--border); margin: 2em 0; }
++pre,code,kbd { font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; font-size: .87em; }
++code,.code-copy { border-radius: 2px; }
++pre { line-height: 1.65; tab-size: 4; border-radius: 0; border-block: 1px solid var(--border); }
++pre code { font-size: inherit; }
++pre[data-lang]::before { font: bold .83em/1.5 Georgia, serif; color: var(--link); text-transform: uppercase;
++  letter-spacing: .1em; padding-right: 2em; }
++pre.mermaid { border: 0; padding: 0; overflow-x: auto; }
++table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; margin: 1.4em auto;
++  font-size: .95em; line-height: 1.65; font-variant-numeric: tabular-nums; border-block: 2px solid var(--press-ink); }
++table th,table td { vertical-align: top; overflow-wrap: normal; border: 0; padding: .5em 1.15em; }
++table th { border-bottom: 1px solid var(--press-ink); font-weight: bold; white-space: nowrap; }
++img { max-width: 100%; height: auto; }
++.math-display { padding-block: .35em; }
++@media (max-width: 560px) {
++  body { font-size: 17px; }
++  body > h1:first-of-type { font-size: 1.72em; }
++  table th,table td { padding: 6px 9px; }
++  pre { padding: 12px; }
++}
++@media (max-width: 300px) {
++  .shu-press::after { display: none; }
++  .shu-press { font-size: 14px; flex-wrap: wrap; }
++  blockquote { padding: .6em 0; }
++  blockquote::before { display: none; }
++}
++@media print {
++  html,body { background: white; color: black; }
++  body { max-width: none; padding: 0; }
++  pre { white-space: pre-wrap; }
++  table { display: table; }
++  table th { white-space: normal; }
++  .code-copy,.shu-press { display: none; }
++}
++)CSS";
++
+ // Convert Markdown to a full HTML page around the cmark-gfm-rendered body.
+ Str MarkdownToHtmlPage(Str markdown) {
+     // raw HTML is kept; tagfilter and kMarkdownCsp keep it from running script
+@@ -1070,7 +1163,11 @@ Str MarkdownToHtmlPage(Str markdown) {
+              "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"));
+     html.Append(Str(kMarkdownCsp, (int)(sizeof(kMarkdownCsp) - 1)));
+     html.Append(StrL("<style>"));
+-    html.Append(Str(MarkdownPageCssTemp()));
++    static bool reading = len(GetEnvVariableTemp(StrL("SHUPDF_MD"))) > 0;
++    html.Append(Str(MarkdownPageCssTemp(reading)));
++    if (reading) {
++        html.Append(Str(kShuMarkdownCss, (int)(sizeof(kShuMarkdownCss) - 1)));
++    }
+     html.Append(BrowserTypographyCssTemp(style));
+     html.Append(StrL("</style>"));
+     bool hasMath = BodyHasMath(Str(body));
+@@ -1078,6 +1175,9 @@ Str MarkdownToHtmlPage(Str markdown) {
+         html.Append(Str(kMathStylesheet, (int)(sizeof(kMathStylesheet) - 1)));
+     }
+     html.Append(StrL("</head><body>"));
++    if (reading) {
++        html.Append(StrL(R"(<div class="shu-press" aria-hidden="true"><i></i></div>)"));
++    }
+     CodeBlockCounts counts = RewriteCodeBlocks(html, Str(body));
+     cmark_mem* mem = cmark_get_default_mem_allocator();
+     mem->free(body);
+diff --git a/src/shared/RenderCache.cpp b/src/shared/RenderCache.cpp
+index 175c40a..77b2619 100644
+--- a/src/shared/RenderCache.cpp
++++ b/src/shared/RenderCache.cpp
+@@ -39,6 +39,13 @@
+ #include "TextViewWnd.h"
+ #else
+ #include "Canvas.h"
++#include "ShuPreview.h"
++#include "ShuDxgi.h"
++int gShuGpuDraws = 0;
++int gShuHits = 0;
++int gShuUploads = 0;
++u64 gShuSaved = 0;
++int gShuFastDraws = 0;
+ #endif
+ 
+ #if defined(SUMATRA_NG)
+@@ -634,7 +641,7 @@ void RenderCache::Add(PageRenderRequest& req, Pixmap* bmp) {
+     req.rotation = NormalizeRotation(req.rotation);
+ 
+     /* It's possible there still is a cached bitmap with different zoom/rotation */
+-    FreePage(req.dm, req.pageNo, &req.tile);
++    FreePage(req.dm, req.pageNo, &req.tile, &req);
+ 
+     i64 bytes = CachedBitmapBytes(bmp);
+     if (!MakeRoomForBitmap(this, req, bytes)) {
+@@ -644,6 +651,12 @@ void RenderCache::Add(PageRenderRequest& req, Pixmap* bmp) {
+ 
+     // Copy the PageRenderRequest as it will be reused
+     auto* entry = new BitmapCacheEntry(req.dm, req.pageNo, req.rotation, req.zoom, req.tile, bmp);
++#if !defined(SUMATRA_NG)
++    static LONG64 nextPreviewId = 0;
++    entry->previewId = (u64)InterlockedIncrement64(&nextPreviewId);
++    entry->shuTime = req.shuTime;
++    if (entry->shuTime.queued) entry->shuTime.ready = ShuTrace::Now();
++#endif
+     entry->loc = req.loc;
+     entry->darkModeEpoch = req.darkModeEpoch;
+     if (!VecAppend(cache, entry)) {
+@@ -722,9 +735,54 @@ static bool IsTileVisible(DisplayModel* dm, int pageNo, TilePosition tile, float
+     return !tileOnScreen.Intersect(screen).IsEmpty();
+ }
+ 
++// Keep the last two settled wheel scales in the normal, evictable cache.
++// Mark only visible tiles. All models share one allowance, with the current view first.
++i64 RenderCache::RememberZoom(DisplayModel* dm) {
++    ScopedRecursiveMutex scope(&cacheAccess);
++    constexpr i64 limit = 40LL * 1024 * 1024;
++    i64 used = 0;
++    ++zoomGeneration;
++    // Cheap text tiles cost more memory than the small redraw saving warrants.
++#if !defined(SUMATRA_NG)
++    LARGE_INTEGER freq{};
++    QueryPerformanceFrequency(&freq);
++    const i64 minTicks = freq.QuadPart * 16 / 1000;
++#else
++    const i64 minTicks = 0;
++#endif
++    for (int i = 0; i < len(cache); ++i) {
++        auto* e = cache[i];
++        if (e->dm != dm || !e->bitmap || e->outOfDate || !dm->PageVisible(e->pageNo) ||
++            e->zoom != dm->GetRenderZoom(e->pageNo) || e->rotation != NormalizeRotation(dm->PageRotation(e->pageNo)) ||
++            !IsTileVisible(dm, e->pageNo, e->tile, 0))
++            continue;
++        i64 bytes = CachedBitmapBytes(e->bitmap);
++        e->retainedZoom = false;
++        e->zoomMark = 0;
++        if (bytes > limit - used || e->shuTime.rendered - e->shuTime.begin < minTicks) continue;
++        e->zoomMark = zoomGeneration;
++        used += bytes;
++    }
++    for (int i = len(cache) - 1; i >= 0; --i) {
++        auto* e = cache[i];
++        if (!e->zoomMark || e->zoomMark == zoomGeneration) continue;
++        i64 bytes = CachedBitmapBytes(e->bitmap);
++        if (e->zoomMark + 1 == zoomGeneration && !e->outOfDate && bytes <= limit - used) {
++            used += bytes;
++            continue;
++        }
++        e->zoomMark = 0;
++        if (e->retainedZoom) {
++            e->retainedZoom = false;
++            DropCacheEntryIfNotUsed(e);
++        }
++    }
++    return used;
++}
++
+ /* Free all bitmaps in the cache that are of a specific page (or all pages
+    of the given DisplayModel, or even all invisible pages). */
+-void RenderCache::FreePage(DisplayModel* dm, int pageNo, TilePosition* tile) {
++void RenderCache::FreePage(DisplayModel* dm, int pageNo, TilePosition* tile, const PageRenderRequest* replacing) {
+     rcLogf("RenderCache::FreePage: dm: 0x%p, pageNo: %d\n", dm, pageNo);
+     ReportIf(!dm || (pageNo == kInvalidPageNo));
+     if (!dm || (pageNo == kInvalidPageNo)) {
+@@ -743,6 +801,12 @@ void RenderCache::FreePage(DisplayModel* dm, int pageNo, TilePosition* tile) {
+                 (entry->tile == *tile || tile->row == (u16)-1 && entry->tile.res > 0 && entry->tile.res != tile->res ||
+                  tile->row == (u16)-1 && entry->tile.res == 0 && entry->outOfDate);
+         }
++        if (shouldFree && replacing && entry->zoomMark && !entry->outOfDate && entry->zoom != replacing->zoom &&
++            entry->rotation == replacing->rotation && entry->darkModeEpoch == replacing->darkModeEpoch &&
++            entry->loc == replacing->loc) {
++            entry->retainedZoom = true;
++            continue;
++        }
+         if (shouldFree) {
+             DropCacheEntryIfNotUsed(entry);
+         }
+@@ -974,6 +1038,15 @@ bool RenderCache::ReduceTileSize() {
+     return true;
+ }
+ 
++static i64 ShuRequestClock() {
++#if !defined(SUMATRA_NG)
++    static bool measure = GetEnvironmentVariableW(L"SHUPDF_MEASURE", nullptr, 0) > 0 ||
++                          GetEnvironmentVariableW(L"SHUPDF_ZOOM_CACHE", nullptr, 0) > 0;
++    if (measure) return ShuTrace::Now();
++#endif
++    return 0;
++}
++
+ void RenderCache::RequestRendering(DisplayModel* dm, int pageNo) {
+     // a page that laid out with an invalid zoom (e.g. a zero-sized page) can't be rendered
+     if (dm->GetZoomReal(pageNo) <= 0) {
+@@ -1013,7 +1086,7 @@ void RenderCache::RequestRendering(DisplayModel* dm, int pageNo, TilePosition ti
+     }
+ 
+     int rotation = NormalizeRotation(dm->PageRotation(pageNo));
+-    float zoom = dm->GetRenderZoom(pageNo);
++    float zoom = chain && chain->previewZoom > 0 ? chain->previewZoom : dm->GetRenderZoom(pageNo);
+ 
+     for (int i = 0; i < nRenderThreads; i++) {
+         auto* cr = curReqs[i];
+@@ -1050,6 +1123,7 @@ void RenderCache::RequestRendering(DisplayModel* dm, int pageNo, TilePosition ti
+             } else {
+                 /* There was a request queued for the same page but with different
+                    zoom or rotation, so only replace this request */
++                req->shuTime = {ShuRequestClock()};
+                 req->zoom = zoom;
+                 req->rotation = rotation;
+                 req->pageRect = GetTileRectUser(dm, pageNo, rotation, zoom, tile);
+@@ -1084,6 +1158,8 @@ void RenderCache::RequestPredictiveRendering(DisplayModel* dm, int originPageNo,
+         return;
+     }
+ 
++    PredictiveChain chain;
++    TilePosition tile;
+     // find the first page that actually needs rendering (skip cached/invalid)
+     int i = 0;
+     for (; i < nPages; i++) {
+@@ -1096,13 +1172,29 @@ void RenderCache::RequestPredictiveRendering(DisplayModel* dm, int originPageNo,
+             continue;
+         }
+         dm->EnsureMediaBoxForRender(pageNo);
+-        TilePosition tile(GetTileRes(dm, pageNo), 0, 0);
++        tile = TilePosition(GetTileRes(dm, pageNo), 0, 0);
+         if (tile.res > 1) {
+             continue;
+         }
+-        if (!Exists(dm, pageNo, dm->PageRotation(pageNo), zoom, &tile)) {
+-            break;
++        int rotation = dm->PageRotation(pageNo);
++        if (Exists(dm, pageNo, rotation, zoom, &tile)) {
++            continue;
+         }
++        // An unloaded neighbor may still be classified as a whole page. Avoid a
++        // speculative full-size bitmap when a small preview can cover a page turn.
++        Rect bounds = GetTileRectDevice(dm, pageNo, rotation, zoom, tile);
++        constexpr i64 maxPixels = 40LL * 1024 * 1024 / 4;
++        if ((i64)bounds.dx * bounds.dy > maxPixels && !dm->PageVisible(pageNo)) {
++            TilePosition whole(0, 0, 0);
++            if (tile.res != 0 || isRemoteSession || dm->GetEngine()->isImageCollection ||
++                Exists(dm, pageNo, rotation, kInvalidZoom, &whole)) {
++                continue;
++            }
++            // Leave room for both neighbors. A visible request always uses the real zoom.
++            double ratio = (double)(maxPixels / 4) / ((double)bounds.dx * bounds.dy);
++            chain.previewZoom = zoom * (float)sqrt(ratio);
++        }
++        break;
+     }
+     if (i >= nPages) {
+         // nothing left to predict
+@@ -1110,12 +1202,10 @@ void RenderCache::RequestPredictiveRendering(DisplayModel* dm, int originPageNo,
+     }
+ 
+     // carry the remaining pages forward so they're chained after this one
+-    PredictiveChain chain;
+     chain.originPageNo = originPageNo;
+     for (int j = i + 1; j < nPages && chain.nPages < kMaxPredictiveRequests; j++) {
+         chain.pages[chain.nPages++] = pages[j];
+     }
+-    TilePosition tile(GetTileRes(dm, pages[i]), 0, 0);
+     RequestRendering(dm, pages[i], tile, true, &chain);
+ }
+ 
+@@ -1176,6 +1266,7 @@ bool RenderCache::Render(DisplayModel* dm, int pageNo, int rotation, float zoom,
+     newRequest->abort = false;
+     newRequest->abortCookie = nullptr;
+     newRequest->timestamp = GetTickCount64();
++    newRequest->shuTime = {ShuRequestClock()};
+     newRequest->bmp = nullptr;
+     newRequest->errorCode = 0;
+     newRequest->predictiveOriginPageNo = 0;
+@@ -1458,6 +1549,24 @@ bool RenderCache::VisibleTargetTilesReady(DisplayModel* dm, Str* whyNot) {
+     return true;
+ }
+ 
++// A page turn can leave several tiles of the previous page ahead of the new view.
++void RenderCache::AbortOffscreenRendering(DisplayModel* dm) {
++    ScopedRecursiveMutex scope(&requestAccess);
++    for (int i = requestCount - 1; i >= 0; i--) {
++        auto& req = requests[i];
++        if (req.dm == dm && !dm->PageVisible(req.pageNo)) {
++            ClearQueueForDisplayModel(dm, req.pageNo);
++            i = requestCount;
++        }
++    }
++    for (int i = 0; i < nRenderThreads; i++) {
++        auto* req = curReqs[i];
++        if (req && req->dm == dm && !dm->PageVisible(req->pageNo)) {
++            AbortCurrentRequest(i);
++        }
++    }
++}
++
+ void RenderCache::AbortRendering(DisplayModel* dm) {
+     ScopedRecursiveMutex scope(&requestAccess);
+     ClearQueueForDisplayModel(dm);
+@@ -1561,7 +1670,9 @@ static bool RenderCacheRunOne(RenderCache* cache, int threadIdx, PageRenderReque
+     MaskFpExceptions();
+ #endif
+     auto timeStart = TimeGet();
++    if (req.shuTime.queued) req.shuTime.begin = ShuRequestClock();
+     Pixmap* bmp = engine->RenderPage(args);
++    if (req.shuTime.queued) req.shuTime.rendered = ShuRequestClock();
+     if (RenderWasDropped(cache, req)) {
+         // aborted or colors changed mid-render - discard result
+         FreePixmap(bmp);
+@@ -1746,12 +1857,43 @@ int RenderCache::PaintTile(
+         CanvasDrawTileOutline(ctx, bounds);
+     }
+ #else
+-    BlitPixmapRegion(renderedBmp, hdc, target, source);
+-    if (gShowTileLayout) {
+-        HPEN pen = CreatePen(PS_SOLID, 1, kColYellow);
+-        HGDIOBJ oldPen = SelectObject(hdc, pen);
+-        HdcDrawRect(hdc, bounds);
+-        DeletePen(SelectObject(hdc, oldPen));
++    if (gShuDrawing && !hdc) {
++        if (entry->outOfDate || gShowTileLayout) {
++            gShuDrawing->missed = true;
++        } else {
++            auto* gpu = gShuDrawing;
++            if (gpu->awaitingExact && renderMissing && entry->zoom == zoom) {
++                const auto& t = entry->shuTime;
++                if (t.ready < gpu->zoomStart) ++gpu->reused;
++                if (t.queued >= gpu->zoomStart && t.ready > gpu->latestReady) {
++                    gpu->latestReady = t.ready;
++                    gpu->queueTicks = t.begin - t.queued;
++                    gpu->rasterTicks = t.rendered - t.begin;
++                }
++            }
++            gpu->Draw(renderedBmp, entry->previewId, target, source);
++        }
++    } else {
++        // Only a cached substitute can take the lower-quality interactive path.
++        bool preview = entry->zoom != zoom && !entry->outOfDate && !renderedBmp->hasAlpha &&
++                       target.Size() != source.Size() && !source.IsEmpty();
++        if (preview) {
++            static thread_local ShuPreview gpu;
++            if (gpu.Draw(renderedBmp, hdc, target, source, entry->previewId)) {
++                ++gShuGpuDraws;
++            } else {
++                ++gShuFastDraws;
++                BlitPixmapPreview(renderedBmp, hdc, target, source);
++            }
++        } else {
++            BlitPixmapRegion(renderedBmp, hdc, target, source);
++        }
++        if (gShowTileLayout) {
++            HPEN pen = CreatePen(PS_SOLID, 1, kColYellow);
++            HGDIOBJ oldPen = SelectObject(hdc, pen);
++            HdcDrawRect(hdc, bounds);
++            DeletePen(SelectObject(hdc, oldPen));
++        }
+     }
+ #endif
+ 
+@@ -1886,6 +2028,10 @@ int RenderCache::Paint(
+         }
+     }
+ 
++#if !defined(SUMATRA_NG)
++    // Include target tiles painted with a stand-in even if PaintTile returned success.
++    if (gShuDrawing && neededScaling) gShuDrawing->scaled = true;
++#endif
+     if (AtomicIntGet(&gSaveMemory) > 0 && !neededScaling) {
+         if (renderOutOfDateCue) {
+             *renderOutOfDateCue = false;
+diff --git a/src/shared/RenderCache.h b/src/shared/RenderCache.h
+index 0f7d602..6aaa29f 100644
+--- a/src/shared/RenderCache.h
++++ b/src/shared/RenderCache.h
+@@ -34,6 +34,7 @@ struct PaintCtx;
+ // originPageNo is the visible page that anchors the chain; the chain stops
+ // once it's no longer visible.
+ struct PredictiveChain {
++    float previewZoom = 0; // only for this request, never inherited by the next page
+     int originPageNo = 0;
+     int nPages = 0;
+     int pages[kMaxPredictiveRequests]{};
+@@ -57,6 +58,13 @@ struct TilePosition {
+     }
+ };
+ 
++struct ShuTileTime {
++    i64 queued = 0;
++    i64 begin = 0;
++    i64 rendered = 0;
++    i64 ready = 0;
++};
++
+ /* We keep a cache of rendered bitmaps. BitmapCacheEntry keeps data
+    that uniquely identifies rendered page (dm, pageNo, rotation, zoom)
+    and the corresponding rendered bitmap. */
+@@ -66,6 +74,10 @@ struct BitmapCacheEntry {
+     int rotation = 0;
+     float zoom = 0.f;
+     TilePosition tile;
++    ShuTileTime shuTime;
++    u64 zoomMark = 0;
++    bool retainedZoom = false;
++    u64 previewId = 0; // unique even when an allocator recycles the bitmap address
+     int cacheIdx = -1; // index within RenderCache.cache
+     // chapter-aware equivalent of pageNo, for RekeyForLayoutChange()
+     Location loc;
+@@ -106,6 +118,7 @@ struct PageRenderRequest {
+     // chapter-aware equivalent of pageNo, for RekeyForLayoutChange()
+     Location loc;
+ 
++    ShuTileTime shuTime;
+     RectF pageRect; // calculated from TilePosition
+     bool abort = false;
+     AbortCookie* abortCookie = nullptr;
+@@ -222,6 +235,7 @@ struct RenderCache {
+     void RequestRendering(DisplayModel* dm, int pageNo);
+     void CancelRenderingBlocking(DisplayModel* dm);
+     void AbortRendering(DisplayModel* dm);
++    void AbortOffscreenRendering(DisplayModel* dm);
+     bool IsRenderingFor(DisplayModel* dm);
+     bool IsBusyFor(DisplayModel* dm);
+     // one line on what the render threads and the cache are doing, for the
+@@ -271,7 +285,10 @@ struct RenderCache {
+     bool DropCacheEntry(BitmapCacheEntry* entry);
+     bool DropCacheEntryIfNotUsed(BitmapCacheEntry* entry);
+     bool IsCached(BitmapCacheEntry* entry);
+-    void FreePage(DisplayModel* dm, int pageNo, TilePosition* tile = nullptr);
++    u64 zoomGeneration = 0;
++    i64 RememberZoom(DisplayModel* dm);
++    void FreePage(DisplayModel* dm, int pageNo, TilePosition* tile = nullptr,
++                  const PageRenderRequest* replacing = nullptr);
+ 
+ #if OS_WIN
+     int PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, TilePosition tile, Rect tileOnScreen,
+diff --git a/src/shared/SumatraPDFCommon.cpp b/src/shared/SumatraPDFCommon.cpp
+index ca3eea0..b97682d 100644
+--- a/src/shared/SumatraPDFCommon.cpp
++++ b/src/shared/SumatraPDFCommon.cpp
+@@ -808,13 +808,21 @@ bool showTocByDefault(Str path, EngineBase* engine) {
+     if (!gSettings->showToc) {
+         return false;
+     }
+-    // comic book bookmarks are usually just the list of files: only show
+-    // ones from ComicInfo.xml (#6244)
++    // Keep plain filename lists hidden, but expose multi-volume outlines.
+     FileType kind = GuessFileTypeFromName(path);
+     if (!IsEngineCbxSupportedFileType(kind)) {
+         return true;
+     }
+-    return EngineCbxHasComicInfoToc(engine);
++    if (EngineCbxHasComicInfoToc(engine)) {
++        return true;
++    }
++    auto* toc = engine && engine->kind == kindEngineComicBooks ? engine->GetToc() : nullptr;
++    for (auto* item = toc && toc->root ? toc->root->child : nullptr; item; item = item->next) {
++        if (item->child) {
++            return true;
++        }
++    }
++    return false;
+ }
+ 
+ bool IsEbookFileType(FileType ft) {
+diff --git a/src/shared/Theme.cpp b/src/shared/Theme.cpp
+index ab274f2..65b3129 100644
+--- a/src/shared/Theme.cpp
++++ b/src/shared/Theme.cpp
+@@ -32,42 +32,46 @@ TrN("Charcoal")
+ static Str themesTxt = StrL(R"(Themes [
+     [
+         Name = Light
+-        TextColor = #000000
+-        BackgroundColor = #f2f2f2
+-        ControlBackgroundColor = #ffffff
+-        ActiveTabBackgroundColor = #ffffff
+-        InactiveTabBackgroundColor = #e6e6e6
+-        LinkColor = #0020a0
+-        DisabledTextColor = #808080
+-        DarkerTextColor = #696969
+-        HotBackgroundColor = #e8e8e8
+-        EdgeColor = #c0c0c0
+-        HotEdgeColor = #808080
+-        DisabledEdgeColor = #d0d0d0
+-        ErrorBackgroundColor = #ffe0e0
+-        NotificationBackgroundColor = #fafafa
+-        NotificationHighlightColor = #ffee70
+-        NotificationHighlightTextColor = #8d0801
+-        ColorizeControls = false
++        TextColor = #1b3c2f
++        BackgroundColor = #f8f5eb
++        ControlBackgroundColor = #fffdf6
++        ActiveTabBackgroundColor = #214838
++        InactiveTabBackgroundColor = #e9e6da
++        TabBarBackgroundColor = #deded0
++        ActiveTabTextColor = #fffdf6
++        LinkColor = #9a3627
++        DisabledTextColor = #85877c
++        DarkerTextColor = #556859
++        HotBackgroundColor = #e4ebdf
++        EdgeColor = #c6c7b7
++        HotEdgeColor = #497059
++        DisabledEdgeColor = #ddded2
++        ErrorBackgroundColor = #f8ddd3
++        NotificationBackgroundColor = #fffdf6
++        NotificationHighlightColor = #f2d9a1
++        NotificationHighlightTextColor = #832e20
++        ColorizeControls = true
+     ]
+     [
+         Name = Dark
+-        TextColor = #F9FAFB
+-        BackgroundColor = #000000
+-        ControlBackgroundColor = #000000
+-        ActiveTabBackgroundColor = #000000
+-        InactiveTabBackgroundColor = #191919
+-        LinkColor = #6B7280
+-        DisabledTextColor = #6B7280
+-        DarkerTextColor = #9CA3AF
+-        HotBackgroundColor = #1F2937
+-        EdgeColor = #374151
+-        HotEdgeColor = #6B7280
+-        DisabledEdgeColor = #1F2937
+-        ErrorBackgroundColor = #7F1D1D
+-        NotificationBackgroundColor = #111827
+-        NotificationHighlightColor = #422006
+-        NotificationHighlightTextColor = #fde68a
++        TextColor = #d8e3d0
++        BackgroundColor = #1c2421
++        ControlBackgroundColor = #222e29
++        ActiveTabBackgroundColor = #456454
++        InactiveTabBackgroundColor = #283631
++        TabBarBackgroundColor = #17211c
++        ActiveTabTextColor = #fffdf6
++        LinkColor = #f39e86
++        DisabledTextColor = #88988e
++        DarkerTextColor = #b2c2b5
++        HotBackgroundColor = #344b40
++        EdgeColor = #4b6155
++        HotEdgeColor = #93b49c
++        DisabledEdgeColor = #394a41
++        ErrorBackgroundColor = #622b25
++        NotificationBackgroundColor = #25322c
++        NotificationHighlightColor = #705327
++        NotificationHighlightTextColor = #fff4cf
+         ColorizeControls = true
+     ]
+     [
+@@ -887,10 +891,10 @@ void SetCurrentThemeFromSettings() {
+     ParsedColor* bgParsed = GetPrefsColor(gSettings->mainWindowBackground);
+     bool isDefault = IsDefaultMainWinColor(bgParsed);
+     if (isDefault) {
+-        gThemeLight->colorizeControls = false;
++        gThemeLight->colorizeControls = true;
+         gThemeLight->controlBackgroundColor.wasParsed = true;
+         gThemeLight->controlBackgroundColor.parsedOk = true;
+-        gThemeLight->controlBackgroundColor.col = kColWhite;
++        gThemeLight->controlBackgroundColor.col = MkRgb(255, 253, 246);
+     } else if (bgParsed->parsedOk) {
+         gThemeLight->colorizeControls = true;
+         gThemeLight->controlBackgroundColor.wasParsed = true;
+diff --git a/src/shared/ToolbarCommon.cpp b/src/shared/ToolbarCommon.cpp
+index 9fa394d..056bf1a 100644
+--- a/src/shared/ToolbarCommon.cpp
++++ b/src/shared/ToolbarCommon.cpp
+@@ -111,6 +111,9 @@ Color TbSubtleBgColor() {
+ }
+ 
+ Color TbSelectedColor() {
++    if (IsCurrentThemeDefault() && !ThemeUsesHighContrastColors()) {
++        return MkRgb(211, 227, 214);
++    }
+     return AccentColor(TbBgColor(), 28);
+ }
+ 
+diff --git a/src/shared/Translations.cpp b/src/shared/Translations.cpp
+index dd8c6ba..588eeb4 100644
+--- a/src/shared/Translations.cpp
++++ b/src/shared/Translations.cpp
+@@ -189,7 +189,13 @@ void SetCurrentLangByCode(Str langCode) {
+         return;
+     }
+     int dataSize = 0;
+-    u8* data = GetEmbeddedFileData(StrL("translations.txt"), &dataSize);
++    u8* data = nullptr;
++    if (str::Eq(GetLangCodeByIdx(idx), StrL("cn"))) {
++        data = GetEmbeddedFileData(StrL("translations-cn.txt"), &dataSize);
++    }
++    if (!data) {
++        data = GetEmbeddedFileData(StrL("translations.txt"), &dataSize);
++    }
+     if (!data) {
+         logf("SetCurrentLangByCode: translations.txt not found in IDR_EMBEDDED_PAK\n");
+         AtomicPtrSet(&gCurrentCatalog, nullptr);

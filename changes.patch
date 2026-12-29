@@ -1,8 +1,43 @@
 diff --git a/cmd/gen-settings.ts b/cmd/gen-settings.ts
-index 50245ff..5e70571 100644
+index 50245ff..b4c6351 100644
 --- a/cmd/gen-settings.ts
 +++ b/cmd/gen-settings.ts
-@@ -1710,9 +1710,9 @@ const globalPrefs: Field[] = [
+@@ -705,6 +705,8 @@ const chmUI: Field[] = [
+ ];
+ 
+ const markdownUI: Field[] = [
++  field("LatinFontName", Str, "", "font for English and numbers (empty keeps the default)"),
++  field("ReadingPaper", Int, 0, "reading background: 0 default, 1 white, 2 cream, 3 green, 4 night"),
+   field("MaxContentWidth", Int, 0, "maximum browser reading width in CSS pixels; 0 uses the default (980)").ver("3.7"),
+   field("FontName", Str, "", "font family for Markdown prose").emptyMeans("the viewer default").ver("3.7"),
+   field("FontSize", Float, 0, "base text size in points; 0 keeps the viewer or document default").ver("3.7"),
+@@ -1218,6 +1220,9 @@ const favorite: Field[] = [
+ // it's empty / 0, in which case the global EBookUI value is used, so a document
+ // can override just the font and keep the rest.
+ const fileEBookUI: Field[] = [
++  field("ReadingLayout", Int, 0, "ebook layout: 0 automatic, 1 ShuPDF, 2 publisher"),
++  field("LatinFontName", Str, "", "font for English and numbers (empty keeps the default)"),
++  field("ReadingPaper", Int, 0, "reading background: 0 default, 1 white, 2 cream, 3 green, 4 night"),
+   field(
+     "FontName",
+     Str,
+@@ -1358,6 +1363,7 @@ const fileState: Field[] = [
+     .emptyMeans("bookmarks")
+     .ver("3.7"),
+   field("SidebarDx", Int, 0, "width of the bookmarks / favorites sidebar in screen pixels, as last resized"),
++  field("ArchiveReading", Int, 0, "mixed archive reading mode: 0 automatic, 1 text, 2 images"),
+   field("DisplayR2L", Bool, false, "if true, the document is displayed right-to-left in facing and book view modes"),
+   field(
+     "UniformPageWidth",
+@@ -1503,6 +1509,7 @@ const fileStateLayout = [
+   "PageCount",
+   "FlatPageNo",
+   "Rotation",
++  "ArchiveReading",
+   "Brightness",
+   "Contrast",
+   "WindowState",
+@@ -1710,9 +1717,9 @@ const globalPrefs: Field[] = [
    field(
      "ThumbnailsType",
      Str,
@@ -14,6 +49,29 @@ index 50245ff..5e70571 100644
        "(like full, but of the page the document was last read at, updated when it is closed). Changing it " +
        "re-creates the thumbnails of the files that still exist in a background process",
    )
+diff --git a/cmd/ng-gen-settings.ts b/cmd/ng-gen-settings.ts
+index b028829..a51363f 100644
+--- a/cmd/ng-gen-settings.ts
++++ b/cmd/ng-gen-settings.ts
+@@ -705,6 +705,8 @@ const chmUI: Field[] = [
+ ];
+ 
+ const markdownUI: Field[] = [
++  field("LatinFontName", Str, "", "font for English and numbers (empty keeps the default)"),
++  field("ReadingPaper", Int, 0, "reading background: 0 default, 1 white, 2 cream, 3 green, 4 night"),
+   field("MaxContentWidth", Int, 0, "maximum browser reading width in CSS pixels; 0 uses the default (980)").ver("3.7"),
+   field("FontName", Str, "", "font family for Markdown prose").emptyMeans("the viewer default").ver("3.7"),
+   field("FontSize", Float, 0, "base text size in points; 0 keeps the viewer or document default").ver("3.7"),
+@@ -1220,6 +1222,9 @@ const favorite: Field[] = [
+ // it's empty / 0, in which case the global EBookUI value is used, so a document
+ // can override just the font and keep the rest.
+ const fileEBookUI: Field[] = [
++  field("ReadingLayout", Int, 0, "ebook layout: 0 automatic, 1 ShuPDF, 2 publisher"),
++  field("LatinFontName", Str, "", "font for English and numbers (empty keeps the default)"),
++  field("ReadingPaper", Int, 0, "reading background: 0 default, 1 white, 2 cream, 3 green, 4 night"),
+   field(
+     "FontName",
+     Str,
 diff --git a/cmd/pack-embedded-prebuild.cmd b/cmd/pack-embedded-prebuild.cmd
 index 2b613dc..995fd37 100644
 --- a/cmd/pack-embedded-prebuild.cmd
@@ -30,8 +88,219 @@ index 2b613dc..995fd37 100644
  if exist "%WORK%\scripts.js" (
    copy /y "%WORK%\scripts.js" "%STAGING%\scripts.js" >nul || exit /b 1
  ) else (
+diff --git a/docs/test/SumatraPDF-settings.txt b/docs/test/SumatraPDF-settings.txt
+index 951fd48..d080388 100644
+--- a/docs/test/SumatraPDF-settings.txt
++++ b/docs/test/SumatraPDF-settings.txt
+@@ -16,7 +16,7 @@ NoCaj2pdfConverterDownload = false
+ HomePageSortByFrequentlyRead = false
+ HomePageSortBy = opened
+ HomePageViewMode = thumbnails
+-ThumbnailsType = legacy
++ThumbnailsType = full
+ FilePicker = os
+ PrinterUI = auto
+ ReloadModifiedDocuments = true
+@@ -180,6 +180,7 @@ ChmUI [
+ ]
+ 
+ MarkdownUI [
++	ReadingPaper = 0
+ 	MaxContentWidth = 0
+ 	FontSize = 0
+ 	LineSpacing = 0
+diff --git a/ext/mupdf/source/html/css-apply.c b/ext/mupdf/source/html/css-apply.c
+index 898b3e1..9d58471 100644
+--- a/ext/mupdf/source/html/css-apply.c
++++ b/ext/mupdf/source/html/css-apply.c
+@@ -1320,6 +1320,8 @@ is_inheritable_property(int name)
+ 		name == PRO_COLOR ||
+ 		name == PRO_DIRECTION ||
+ 		name == PRO_FONT_FAMILY ||
++		name == PRO_SHU_LATIN_FONT ||
++		name == PRO_SHU_CJK_FONT ||
+ 		name == PRO_FONT_STYLE ||
+ 		name == PRO_FONT_VARIANT ||
+ 		name == PRO_FONT_WEIGHT ||
+@@ -2319,6 +2321,13 @@ fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style,
+ 		int is_bold = is_bold_from_font_weight(font_weight);
+ 		int is_italic = is_italic_from_font_style(font_style);
+ 		style->small_caps = !strcmp(font_variant, "small-caps");
++		/* ShuPDF: keep the publisher font as the default for unselected scripts. */
++		value = value_from_property(match, PRO_SHU_LATIN_FONT);
++		if (value && value->type == CSS_STRING)
++			style->latin_font = fz_load_html_font(ctx, set, value->data, is_bold, is_italic, style->small_caps);
++		value = value_from_property(match, PRO_SHU_CJK_FONT);
++		if (value && value->type == CSS_STRING)
++			style->cjk_font = fz_load_html_font(ctx, set, value->data, is_bold, is_italic, style->small_caps);
+ 		value = value_from_property(match, PRO_FONT_FAMILY);
+ 		for (; value; value = value->next)
+ 		{
+diff --git a/ext/mupdf/source/html/css-parse.c b/ext/mupdf/source/html/css-parse.c
+index 46751f9..65bf2a0 100644
+--- a/ext/mupdf/source/html/css-parse.c
++++ b/ext/mupdf/source/html/css-parse.c
+@@ -189,6 +189,8 @@ static fz_css_condition *fz_new_css_condition(fz_context *ctx, fz_pool *pool, in
+ 
+ /* SumatraPDF: properties added without regenerating css-properties.h with gperf */
+ static struct css_property_info css_extra_properties[] = {
++	{ "shu-latin-font", PRO_SHU_LATIN_FONT },
++	{ "shu-cjk-font", PRO_SHU_CJK_FONT },
+ 	{ "transform", PRO_TRANSFORM },
+ 	{ "transform-origin", PRO_TRANSFORM_ORIGIN },
+ };
+diff --git a/ext/mupdf/source/html/html-imp.h b/ext/mupdf/source/html/html-imp.h
+index 5433c1d..8a84037 100644
+--- a/ext/mupdf/source/html/html-imp.h
++++ b/ext/mupdf/source/html/html-imp.h
+@@ -207,6 +207,8 @@ enum
+ 	PRO_WORD_SPACING,
+ 	PRO_TRANSFORM, /* SumatraPDF: not in css-properties.gperf, see fz_new_css_property */
+ 	PRO_TRANSFORM_ORIGIN,
++	PRO_SHU_LATIN_FONT,
++	PRO_SHU_CJK_FONT,
+ 
+ 	/* Number of real properties. */
+ 	NUM_PROPERTIES,
+@@ -296,6 +298,7 @@ struct fz_css_color_s
+ struct fz_css_style_s
+ {
+ 	fz_font *font;
++	fz_font *latin_font, *cjk_font;
+ 	fz_css_number font_size;
+ 	fz_css_number width, height;
+ 	fz_css_number margin[4];
+diff --git a/ext/mupdf/source/html/html-layout.c b/ext/mupdf/source/html/html-layout.c
+index 4eef27b..6021e06 100644
+--- a/ext/mupdf/source/html/html-layout.c
++++ b/ext/mupdf/source/html/html-layout.c
+@@ -123,6 +123,7 @@ typedef struct string_walker
+ 	const char *end;
+ 	const char *s;
+ 	fz_font *base_font;
++	fz_font *latin_font, *cjk_font;
+ 	int script;
+ 	int language;
+ 	int small_caps;
+@@ -187,9 +188,11 @@ static fz_font *cjk_run_font(fz_context *ctx, fz_font *font, int script, int lan
+ 	return cjk ? cjk : font;
+ }
+ 
+-static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer_t *hb_buf, int rtl, fz_font *font, int script, int language, int small_caps, const char *text, int cluster_as_graphemes)
++static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer_t *hb_buf, int rtl, const fz_css_style *style, int script, int language, int small_caps, const char *text, int cluster_as_graphemes)
+ {
+-	font = cjk_run_font(ctx, font, script, language);
++	fz_font *font = cjk_run_font(ctx, style->font, script, language);
++	walker->latin_font = style->latin_font;
++	walker->cjk_font = style->cjk_font;
+ 	walker->ctx = ctx;
+ 	walker->hb_buf = hb_buf;
+ 	walker->rtl = rtl;
+@@ -237,9 +240,25 @@ static int walk_string(string_walker *walker)
+ 	while (*walker->s)
+ 	{
+ 		int c;
++		fz_font *font = walker->base_font;
+ 
+ 		walker->s += fz_chartorune(&c, walker->s);
+-		(void)fz_encode_character_with_fallback(ctx, walker->base_font, c, walker->script, walker->language, &walker->next_font);
++		/* Resolve per character: digits can share a run with Han text. */
++		if (walker->latin_font || walker->cjk_font)
++		{
++			int script = ucdn_get_script(c);
++			fz_font *preferred = NULL;
++			if (c < 128 || script == UCDN_SCRIPT_LATIN || (c >= 0xa0 && c <= 0xff))
++				preferred = walker->latin_font;
++			else if (script == UCDN_SCRIPT_HAN || script == UCDN_SCRIPT_HANGUL ||
++				script == UCDN_SCRIPT_HIRAGANA || script == UCDN_SCRIPT_KATAKANA ||
++				script == UCDN_SCRIPT_BOPOMOFO || (c >= 0x3000 && c <= 0x303f) ||
++				(c >= 0xff00 && c <= 0xffef) || (c >= 0x2010 && c <= 0x2027))
++				preferred = walker->cjk_font;
++			if (preferred && fz_encode_character(ctx, preferred, c))
++				font = preferred;
++		}
++		(void)fz_encode_character_with_fallback(ctx, font, c, walker->script, walker->language, &walker->next_font);
+ 		if (walker->next_font != walker->font)
+ 		{
+ 			if (walker->font != NULL)
+@@ -359,7 +378,7 @@ static void measure_string_w(fz_context *ctx, fz_html_flow *node, hb_buffer_t *h
+ 	const char *s;
+ 	node->w = 0;
+ 	s = get_node_text(ctx, node);
+-	init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, s, 0);
++	init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, node->box->style, node->script, node->markup_lang, node->box->style->small_caps, s, 0);
+ 	while (walk_string(&walker))
+ 	{
+ 		int x = 0;
+@@ -378,7 +397,7 @@ static void measure_string_w(fz_context *ctx, fz_html_flow *node, hb_buffer_t *h
+ typedef struct
+ {
+ 	const char *text;
+-	fz_font *font;
++	fz_font *font, *latin_font, *cjk_font;
+ 	float w;
+ 	int script;
+ 	int language;
+@@ -401,7 +420,8 @@ static void measure_string_w_cached(fz_context *ctx, fz_html_flow *node, hb_buff
+ 	fz_font *font = node->box->style->font;
+ 	int rtl_small_caps = (node->bidi_level & 1) | (node->box->style->small_caps << 1);
+ 
+-	if (e->text && e->font == font && e->script == node->script && e->language == node->markup_lang &&
++	if (e->text && e->font == font && e->latin_font == node->box->style->latin_font &&
++		e->cjk_font == node->box->style->cjk_font && e->script == node->script && e->language == node->markup_lang &&
+ 		e->rtl_small_caps == rtl_small_caps && !strcmp(e->text, text))
+ 	{
+ 		node->w = e->w * em;
+@@ -413,6 +433,8 @@ static void measure_string_w_cached(fz_context *ctx, fz_html_flow *node, hb_buff
+ 		return;
+ 	e->text = text;
+ 	e->font = font;
++	e->latin_font = node->box->style->latin_font;
++	e->cjk_font = node->box->style->cjk_font;
+ 	e->w = node->w / em;
+ 	e->script = node->script;
+ 	e->language = node->markup_lang;
+@@ -864,7 +886,7 @@ static void break_word_for_overflow_wrap(fz_context *ctx, fz_html_flow *node, la
+ 	if ((node->bidi_level & 1) == 0)
+ 	{
+ 		/* Left 2 Right */
+-		init_string_walker(ctx, &walker, hb_buf, 0 /* L2R */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
++		init_string_walker(ctx, &walker, hb_buf, 0 /* L2R */, node->box->style, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
+ 		while (walk_string(&walker))
+ 		{
+ 			unsigned int i;
+@@ -914,7 +936,7 @@ static void break_word_for_overflow_wrap(fz_context *ctx, fz_html_flow *node, la
+ 	else
+ 	{
+ 		/* Right 2 Left */
+-		init_string_walker(ctx, &walker, hb_buf, 1 /* R2L */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
++		init_string_walker(ctx, &walker, hb_buf, 1 /* R2L */, node->box->style, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
+ 		while (walk_string(&walker))
+ 		{
+ 			unsigned int i;
+@@ -3847,7 +3869,7 @@ static int draw_flow_box(fz_context *ctx, fz_html_box *box, float page_top, floa
+ 				trm.f = y - page_top;
+ 
+ 				s = get_node_text(ctx, node);
+-				init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, style->font, node->script, node->markup_lang, style->small_caps, s, 0);
++				init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, style, node->script, node->markup_lang, style->small_caps, s, 0);
+ 				while (walk_string(&walker))
+ 				{
+ 					float node_scale = node->box->s.layout.em / walker.scale;
+diff --git a/ext/patches/README.md b/ext/patches/README.md
+index aa81a14..62cf337 100644
+--- a/ext/patches/README.md
++++ b/ext/patches/README.md
+@@ -133,6 +133,7 @@ relative to `ext/mupdf`, so `-p1` from inside that directory.
+ | `0130-pdf-crop-box-without-area` | a `/CropBox` of `[0 0 0 0]` or off the paper is ignored; the page was blank and US Letter size |
+ | `0131-office-docx-converter` | a DOCX is converted by our `src/mupdf/docx.c`, which keeps styles, fonts, formatting and page margins; `office.c` only showed bare paragraphs |
+ | `0132-pdf-highlight-single-fill` | fill a highlight's quads together so overlapping lines keep a uniform color (#4545) |
++| `0133-html-script-fonts` | independent Latin and CJK font overrides for reflowable books |
+ | `backport-ab37474fc-redact-actualtext` | redaction rewrites a tagged element's `/ActualText`, not `/Alt`; the redacted words stayed in the file (mupdf bug 709973) |
+ 
+ That is the whole list: `ext/mupdf` is byte-for-byte `1.28.6` plus these
 diff --git a/src/Canvas.cpp b/src/Canvas.cpp
-index 1d002ab..d8d0bb1 100644
+index 1d002ab..a1472b4 100644
 --- a/src/Canvas.cpp
 +++ b/src/Canvas.cpp
 @@ -2,6 +2,7 @@
@@ -157,7 +426,7 @@ index 1d002ab..d8d0bb1 100644
      }
  
      int currPos = si.nPos;
-@@ -3214,7 +3256,447 @@ static void PaintMarginGaps(MainWindow* win, Gfx* gfx) {
+@@ -3214,7 +3256,518 @@ static void PaintMarginGaps(MainWindow* win, Gfx* gfx) {
      }
  }
  
@@ -476,6 +745,12 @@ index 1d002ab..d8d0bb1 100644
 +}
 +
 +struct BookTurn {
++    static constexpr double normalMs = 400;
++    static constexpr double burstMs = 220;
++    double durationMs = normalMs;
++    double phase = 0;
++    DoubleBuffer* landing = nullptr;
++    int landingRow = 0;
 +    HWND hwnd;
 +    DisplayModel* model = nullptr;
 +    DoubleBuffer* buffer = nullptr;
@@ -487,7 +762,10 @@ index 1d002ab..d8d0bb1 100644
 +    bool forward = false;
 +    bool ready = false;
 +    u64 pending = 0;
-+    u64 start = 0;
++    TimeStamp start{};
++    u64 lastChange = 0;
++    int nextHalf = 0;
++    bool rtl = false;
 +
 +    explicit BookTurn(HWND h) : hwnd(h) {}
 +
@@ -496,7 +774,12 @@ index 1d002ab..d8d0bb1 100644
 +        delete old;
 +        delete frame;
 +        old = frame = nullptr;
-+        start = pending = 0;
++        start = {};
++        pending = 0;
++        delete landing;
++        landing = nullptr;
++        phase = 0;
++        durationMs = normalMs;
 +    }
 +
 +    ~BookTurn() { Stop(); }
@@ -508,15 +791,53 @@ index 1d002ab..d8d0bb1 100644
 +        if (same && next == row) {
 +            return;
 +        }
++        u64 now = GetTickCount64();
++        bool rapid = same && (old || (lastChange && now - lastChange < 360));
++        lastChange = same ? now : 0;
++        if (old) {
++            // A clipped paint must never leave part of the moving leaf on screen.
++            InvalidateRect(hwnd, nullptr, FALSE);
++        }
++        PageInfo* pi = dm->GetPageInfo(next);
++        bool adjacent = same && dm->LastPageInRow(std::min(row, next)) + 1 == std::max(row, next);
++        if (adjacent && pi) {
++            rtl = dm->GetDisplayR2L();
++            nextHalf = dm->GetEngine()->isImageCollection ? rc.dx / 2 : std::min(rc.dx / 2, pi->pageOnScreen.dx + 2);
++        }
++        if (adjacent && old && pi && nextHalf > 10) {
++            // Finish the visible leaf against its clean target. Subsequent
++            // inputs only replace the destination of the next leaf.
++            if (!landing && start.QuadPart && ready) {
++                landing = new DoubleBuffer(hwnd, rc);
++                if (landing->hdcBuffer &&
++                    BitBlt(landing->GetDC(), 0, 0, rc.dx, rc.dy, buffer->GetDC(), 0, 0, SRCCOPY)) {
++                    landingRow = row;
++                    phase = std::min(1.0, TimeSinceInMs(start) / durationMs);
++                    durationMs = burstMs;
++                    start = TimeGet();
++                } else {
++                    Stop();
++                }
++            }
++            if (old) {
++                if (!landing) {
++                    // Still waiting for the first render. Skip obsolete targets.
++                    durationMs = burstMs;
++                    half = nextHalf;
++                    forward = (next > row) != rtl;
++                }
++                row = next;
++                ready = false;
++                return;
++            }
++        }
 +        Stop();
 +        BOOL animate = TRUE;
-+        PageInfo* pi = dm->GetPageInfo(next);
-+        // A landscape scan can occupy an entire spread on its own.
-+        bool adjacent = same && dm->LastPageInRow(std::min(row, next)) + 1 == std::max(row, next);
 +        if (adjacent && ready && pi && rc.dx > 100 && rc.dy > 100 && (i64)rc.dx * rc.dy <= 9000000 &&
 +            win->buffer->hdcBuffer && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate) {
-+            half = dm->GetEngine()->isImageCollection ? rc.dx / 2 : std::min(rc.dx / 2, pi->pageOnScreen.dx + 2);
-+            forward = (next > row) != dm->GetDisplayR2L();
++            durationMs = rapid ? burstMs : normalMs;
++            half = nextHalf;
++            forward = (next > row) != rtl;
 +            old = new DoubleBuffer(hwnd, rc);
 +            frame = new DoubleBuffer(hwnd, rc);
 +            if (half > 10 && old->hdcBuffer && frame->hdcBuffer &&
@@ -539,25 +860,41 @@ index 1d002ab..d8d0bb1 100644
 +        if (!old) {
 +            return false;
 +        }
-+        u64 now = GetTickCount64();
-+        if (!complete && !start && now - pending < 220) {
++        double progress = start.QuadPart ? phase + TimeSinceInMs(start) / durationMs : 0;
++        if (landing && progress >= 1) {
++            delete old;
++            old = landing;
++            landing = nullptr;
++            forward = (row > landingRow) != rtl;
++            half = nextHalf;
++            start = {};
++            phase = progress = 0;
++            pending = GetTickCount64();
++            if (row == landingRow) {
++                Stop();
++                return false;
++            }
++        }
++        if (!landing && !complete && !start.QuadPart && GetTickCount64() - pending < 220) {
 +            old->Flush(out);
 +            return true;
 +        }
-+        if (!start) {
-+            start = now;
-+        }
-+        if (!complete || now - start >= 230) {
++        if ((!landing && !complete) || progress >= 1) {
 +            Stop();
 +            return false;
 +        }
-+        float t = (float)(now - start) / 230.f;
-+        float angle = 3.14159265f * t * t * (3.f - 2.f * t);
++        if (!start.QuadPart) {
++            start = TimeGet();
++        }
++        // Cosine projection already eases the edge at both ends. Easing the
++        // angle as well makes the leaf whip through the middle of the turn.
++        float t = (float)progress;
++        float angle = 3.14159265f * t;
 +        float lift = sinf(angle);
 +        int spine = viewport.dx / 2;
 +        int height = viewport.dy;
 +        HDC dst = frame->GetDC();
-+        HDC src = buffer->GetDC();
++        HDC src = landing ? landing->GetDC() : buffer->GetDC();
 +        BitBlt(dst, 0, 0, viewport.dx, height, src, 0, 0, SRCCOPY);
 +        int fixedX = forward ? 0 : spine;
 +        BitBlt(dst, fixedX, 0, forward ? spine : viewport.dx - spine, height, old->GetDC(), fixedX, 0, SRCCOPY);
@@ -569,14 +906,17 @@ index 1d002ab..d8d0bb1 100644
 +        int width = (int)roundf((float)half * fabsf(cosf(angle)));
 +        HDC leaf = front ? old->GetDC() : src;
 +        int edge = spine + (right ? width : -width);
-+        int shadow = 1 + (int)(lift * (float)half * .09f);
++        float shadeLift = durationMs == burstMs ? .55f * lift : lift;
++        int shadow = 1 + (int)(lift * (float)half * .045f);
 +        {
 +            Gdiplus::Graphics g(dst);
 +            Gdiplus::Point a(edge, 0), b(edge + (right ? shadow : -shadow), 0);
-+            Gdiplus::LinearGradientBrush shade(a, b, Gdiplus::Color((BYTE)(85.f * lift), 0, 0, 0),
++            Gdiplus::LinearGradientBrush shade(a, b, Gdiplus::Color((BYTE)(34.f * shadeLift), 0, 0, 0),
 +                                               Gdiplus::Color(0, 0, 0, 0));
 +            g.FillRectangle(&shade, std::min(a.X, b.X), 0, shadow, height);
 +        }
++        // BLACKONWHITE combines dark text pixels when shrinking a leaf.
++        SetStretchBltMode(dst, COLORONCOLOR);
 +        int count = std::min(64, width);
 +        for (int i = 0; i < count; ++i) {
 +            int x0 = width * i / count, x1 = width * (i + 1) / count;
@@ -589,8 +929,8 @@ index 1d002ab..d8d0bb1 100644
 +        if (width > 1) {
 +            Gdiplus::Graphics g(dst);
 +            Gdiplus::LinearGradientBrush fold(Gdiplus::Point(spine, 0), Gdiplus::Point(edge, 0),
-+                                              Gdiplus::Color((BYTE)(68.f * lift), 0, 0, 0),
-+                                              Gdiplus::Color((BYTE)(32.f * lift), 255, 255, 255));
++                                              Gdiplus::Color((BYTE)(24.f * shadeLift), 0, 0, 0),
++                                              Gdiplus::Color((BYTE)(16.f * shadeLift), 255, 255, 255));
 +            g.FillRectangle(&fold, std::min(spine, edge), 0, width, height);
 +        }
 +        frame->Flush(out);
@@ -606,7 +946,7 @@ index 1d002ab..d8d0bb1 100644
      if (ReportIf(!win->AsFixed())) {
          return false;
      }
-@@ -3267,6 +3749,17 @@ static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
+@@ -3267,6 +3820,17 @@ static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
      bool shouldPaint = gIsStartup && curTab && !curTab->everPaintedPage;
      auto* gcols = gSettings->fixedPageUI.gradientColors;
      auto nGCols = len(*gcols);
@@ -624,7 +964,7 @@ index 1d002ab..d8d0bb1 100644
      auto paintBgOrCheckerboard = [&](Color col, Rect rc) {
          if (col == kColorUnset) {
              HdcPaintCheckerboard(hdc, rc.x, rc.y, rc.dx, rc.dy);
-@@ -3463,93 +3956,16 @@ static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
+@@ -3463,93 +4027,16 @@ static bool DrawDocument(MainWindow* win, HDC hdc, Rect rcArea) {
          DeleteDC(bmpDC);
      }
  
@@ -723,7 +1063,7 @@ index 1d002ab..d8d0bb1 100644
      return shouldPaint;
  }
  
-@@ -3600,29 +4016,72 @@ void InvalidateCanvasKeyboardFocus(MainWindow* win) {
+@@ -3600,29 +4087,72 @@ void InvalidateCanvasKeyboardFocus(MainWindow* win) {
  
  static void OnPaintDocument(MainWindow* win) {
      auto t = TimeGet();
@@ -799,7 +1139,7 @@ index 1d002ab..d8d0bb1 100644
      win->ShowFrameRateDur(TimeSinceInMs(t));
  }
  
-@@ -4020,9 +4479,58 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
+@@ -4020,9 +4550,58 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
      bool isRightButton = (LOWORD(wp) & MK_RBUTTON) || IsRightButtonPressed();
      bool isZooming = isCtrl || isRightButton;
      if (isZooming) {
@@ -859,7 +1199,7 @@ index 1d002ab..d8d0bb1 100644
      wp = MaybeInvertWheel(wp);
  
      bool hScroll = (LOWORD(wp) & MK_SHIFT) || IsShiftPressed();
-@@ -4215,6 +4723,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
+@@ -4215,6 +4794,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
          return 0;
      }
      int prevScrollPos = WheelScrollPosOrTarget(win);
@@ -867,7 +1207,7 @@ index 1d002ab..d8d0bb1 100644
  
      UINT scrollMsg = hScroll ? WM_HSCROLL : WM_VSCROLL;
      bool didScrollByLine = false;
-@@ -4237,6 +4746,17 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
+@@ -4237,6 +4817,17 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
              didScrollByLine = true;
          }
      }
@@ -885,7 +1225,7 @@ index 1d002ab..d8d0bb1 100644
      // in non-continuous mode flip page if necessary (ScrollEdgeTurnsPage off:
      // stay on this page, it is changed by keyboard / toolbar / scrollbar only)
      if (!vScroll || isCont || !gSettings->scrollEdgeTurnsPage) {
-@@ -5539,6 +6059,13 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
+@@ -5539,6 +6130,13 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
              break;
          }
  
@@ -899,7 +1239,7 @@ index 1d002ab..d8d0bb1 100644
          case kSmoothScrollTimerID:
              if (TimeSinceInMs(win->scrollAnimLastTime) >= kSmoothScrollTimerMs) {
                  OnSmoothScrollFrame(win);
-@@ -5703,6 +6230,9 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -5703,6 +6301,9 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
          GetOrCreateCanvasTouchpad(hwnd);
      }
      if (msg == WM_NCDESTROY) {
@@ -909,7 +1249,7 @@ index 1d002ab..d8d0bb1 100644
          delete (CanvasTouchpad*)RemovePropW(hwnd, kTouchpadProp);
          // the child windows are gone already, and so may be the frame's WM_DESTROY
          return DefWindowProc(hwnd, msg, wp, lp);
-@@ -5799,6 +6329,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -5799,6 +6400,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
          UpdateOverlayToolbarForMouse(win);
      }
      if (msg == WM_PAINT) {
@@ -920,7 +1260,7 @@ index 1d002ab..d8d0bb1 100644
          SyncFindScrollMarkers(win);
      }
  
-@@ -5811,6 +6345,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -5811,6 +6416,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
              return DefWindowProc(hwnd, msg, wp, lp);
  
          case WM_TIMER:
@@ -931,7 +1271,7 @@ index 1d002ab..d8d0bb1 100644
              if (wp == kTouchpadTimerId) {
                  auto* touchpad = (CanvasTouchpad*)GetPropW(hwnd, kTouchpadProp);
                  if (touchpad) {
-@@ -5822,7 +6360,7 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+@@ -5822,7 +6431,7 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
              return 0;
  
          case kWmSmoothScrollFrame:
@@ -940,6 +1280,20 @@ index 1d002ab..d8d0bb1 100644
              return 0;
  
          case WM_KILLFOCUS:
+diff --git a/src/EbookSettingsDialog.cpp b/src/EbookSettingsDialog.cpp
+index be56088..e9a3e06 100644
+--- a/src/EbookSettingsDialog.cpp
++++ b/src/EbookSettingsDialog.cpp
+@@ -387,7 +387,8 @@ void EbookSettingsWnd::Apply() {
+     bool differs = !str::Eq(v.fontName, g->fontName) || v.fontSize != g->fontSize || !MarginEq(v.margin, g->margin) ||
+                    v.lineSpacing != g->lineSpacing || v.ignoreDocumentCSS != g->ignoreDocumentCSS ||
+                    !str::Eq(v.customCSS, g->customCSS) || v.layoutDx != g->layoutDx || v.layoutDy != g->layoutDy;
+-    if (!differs) {
++    if (!differs &&
++        !(fs->eBookUI && (fs->eBookUI->readingLayout || fs->eBookUI->readingPaper || fs->eBookUI->latinFontName))) {
+         // nothing left that isn't the global setting: drop the block entirely
+         // so it stops being written out
+         DeleteFileEBookUI(fs->eBookUI);
 diff --git a/src/HomePage.cpp b/src/HomePage.cpp
 index 00e9748..e13a778 100644
 --- a/src/HomePage.cpp
@@ -1565,11 +1919,411 @@ index 00e9748..e13a778 100644
  
      int scrollBy = thumbsRowDy / 3;
      if (delta > 0) {
+diff --git a/src/Menu.cpp b/src/Menu.cpp
+index a8499aa..dca4de1 100644
+--- a/src/Menu.cpp
++++ b/src/Menu.cpp
+@@ -8,6 +8,8 @@
+ #include "base/Launch.h"
+ #include "gui/Dpi.h"
+ #include "base/Win.h"
++#include <commdlg.h>
++#include <dlgs.h>
+ #include "base/Pixmap.h"
+ #include "base/GdiPlusUtil.h"
+ 
+@@ -541,9 +543,230 @@ static Str MenuBarTitleForDisplay(Str title) {
+     return title;
+ }
+ 
++// Reserve a few IDs in the gap before dynamically assigned custom commands.
++constexpr int kReadingFont = CmdLast + 1;
++constexpr int kReadingChooseFont = CmdLast + 7;
++constexpr int kLatinFont = CmdLast + 20;
++constexpr int kChooseLatinFont = CmdLast + 24;
++static const char* const kLatinFamilies[] = {"", "Georgia", "Times New Roman", "Arial"};
++constexpr int kReadingPaper = CmdLast + 11;
++static const char* const kReadingFamilies[] = {"", "SimSun", "Microsoft YaHei", "KaiTi", "FangSong", "SimHei"};
++static const WCHAR* const kReadingFontLabels[] = {L"默认字体", L"宋体", L"微软雅黑", L"楷体", L"仿宋", L"黑体"};
++static const WCHAR* const kReadingPapers[] = {L"默认背景", L"白纸", L"米黄", L"浅绿", L"夜间"};
++static_assert(dimof(kReadingFamilies) == dimof(kReadingFontLabels));
++
++enum class ReadingTarget {
++    None,
++    Text,
++    Book
++};
++
++static ReadingTarget GetReadingTarget(WindowTab* tab) {
++    if (!tab || !tab->IsDocLoaded()) {
++        return ReadingTarget::None;
++    }
++    auto kind = GuessFileTypeFromName(tab->filePath, true);
++    auto* engine = tab->GetEngine();
++    if (engine && ((kind == FileType::Epub && engine->isReflowable) ||
++                   (kind == FileType::Mobi && engine->kind == kindEngineMobi && engine->hasMobiText))) {
++        return ReadingTarget::Book;
++    }
++    if (kind == FileType::Markdown ||
++        (engine && (kind == FileType::Txt || engine->archiveReading == ArchiveReading::Text))) {
++        return ReadingTarget::Text;
++    }
++    return ReadingTarget::None;
++}
++
++bool CanToggleReadingLayout(WindowTab* tab) {
++    return GetReadingTarget(tab) == ReadingTarget::Book;
++}
++
++bool IsShuLayoutSelected(WindowTab* tab) {
++    auto* fs = FileHistoryFindByPath(tab->filePath);
++    return UsesShuLayout(GuessFileTypeFromName(tab->filePath, true),
++                         fs && fs->eBookUI ? fs->eBookUI->readingLayout : 0);
++}
++
++static Str CurrentReadingFont(WindowTab* tab, bool epub, bool latin = false) {
++    if (!epub) {
++        return latin ? gSettings->markdownUI.latinFontName : gSettings->markdownUI.fontName;
++    }
++    auto* fs = FileHistoryFindByPath(tab->filePath);
++    return fs && fs->eBookUI ? (latin ? fs->eBookUI->latinFontName : fs->eBookUI->fontName) : Str{};
++}
++
++// The reader only uses the family. Keep a valid style and size for the
++// native preview and validation, without offering settings we would ignore.
++static UINT_PTR CALLBACK ReadingFontHook(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
++    if (msg == WM_INITDIALOG) {
++        auto* cf = (CHOOSEFONTW*)lp;
++        SetPropW(dlg, L"ShuReadingFamily", (HANDLE)cf->lCustData);
++        SetWindowTextW(dlg, L"选择正文字体");
++        EnableWindow(GetDlgItem(dlg, cmb2), FALSE);
++        EnableWindow(GetDlgItem(dlg, cmb3), FALSE);
++    } else if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
++        // LOGFONT may return a truncated instance name for variable fonts.
++        // Save the family shown in the combo before the dialog closes.
++        auto* family = (WCHAR*)GetPropW(dlg, L"ShuReadingFamily");
++        if (family) {
++            GetDlgItemTextW(dlg, cmb1, family, LF_FULLFACESIZE);
++        }
++    } else if (msg == WM_NCDESTROY) {
++        RemovePropW(dlg, L"ShuReadingFamily");
++    }
++    return 0;
++}
++
++static TempStr ChooseReadingFont(HWND owner, Str current) {
++    LOGFONTW lf{};
++    lf.lfCharSet = DEFAULT_CHARSET;
++    lf.lfWeight = FW_NORMAL;
++    lf.lfHeight = -18;
++    if (current) {
++        wstr::BufSet(WStr(lf.lfFaceName, LF_FACESIZE), ToWStrTemp(current));
++    }
++    CHOOSEFONTW cf{};
++    cf.lStructSize = sizeof(cf);
++    cf.hwndOwner = owner;
++    cf.lpLogFont = &lf;
++    WCHAR chosen[LF_FULLFACESIZE]{};
++    cf.lCustData = (LPARAM)chosen;
++    cf.lpfnHook = ReadingFontHook;
++    cf.Flags =
++        CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_NOSCRIPTSEL | CF_ENABLEHOOK | CF_FORCEFONTEXIST;
++    if (!ChooseFontW(&cf)) {
++        return {};
++    }
++    TempStr family = ToUtf8Temp(WStr(chosen[0] ? chosen : lf.lfFaceName));
++    if (!IsSafeEbookFontName(family)) {
++        MessageBoxW(owner, L"此字体名称包含排版不支持的字符，请选择其他字体。", L"书树", MB_OK | MB_ICONINFORMATION);
++        return {};
++    }
++    return family;
++}
++
++static void AppendReadingMenus(HMENU menu, WindowTab* tab) {
++    auto target = GetReadingTarget(tab);
++    if (target == ReadingTarget::None) {
++        return;
++    }
++    bool epub = target == ReadingTarget::Book;
++    FileState* fs = epub ? FileHistoryFindByPath(tab->filePath) : nullptr;
++    auto* book = fs ? fs->eBookUI : nullptr;
++    auto& md = gSettings->markdownUI;
++    Str font = CurrentReadingFont(tab, epub);
++    int paper = epub ? (book ? book->readingPaper : 0) : md.readingPaper;
++    if (epub) {
++        AppendMenuW(menu, MF_STRING, kReadingLayout, IsShuLayoutSelected(tab) ? L"切换到原书排版" : L"切换到书树排版");
++    }
++    HMENU fonts = CreatePopupMenu();
++    HMENU english = CreatePopupMenu();
++    HMENU papers = CreatePopupMenu();
++    bool preset = false;
++    for (int i = 0; i < dimof(kReadingFamilies); i++) {
++        bool selected = i == 0 ? len(font) == 0 : str::EqI(font, Str(kReadingFamilies[i]));
++        preset |= selected;
++        AppendMenuW(fonts, selected ? MF_CHECKED : MF_STRING, kReadingFont + i, kReadingFontLabels[i]);
++    }
++    AppendMenuW(fonts, MF_SEPARATOR, 0, nullptr);
++    TempStr label =
++        preset ? StrL("选择系统字体…") : fmt("选择系统字体…（%s）", str::ReplaceTemp(font, StrL("&"), StrL("&&")));
++    AppendMenuW(fonts, preset ? MF_STRING : MF_CHECKED, kReadingChooseFont, CWStrTemp(label));
++    Str latin = CurrentReadingFont(tab, epub, true);
++    bool latinPreset = false;
++    for (int i = 0; i < dimof(kLatinFamilies); i++) {
++        bool selected = i == 0 ? !len(latin) : str::EqI(latin, Str(kLatinFamilies[i]));
++        latinPreset |= selected;
++        AppendMenuW(english, selected ? MF_CHECKED : MF_STRING, kLatinFont + i,
++                    i ? CWStrTemp(Str(kLatinFamilies[i])) : L"默认字体");
++    }
++    AppendMenuW(english, MF_SEPARATOR, 0, nullptr);
++    TempStr latinLabel = latinPreset ? StrL("选择系统字体…")
++                                     : fmt("选择系统字体…（%s）", str::ReplaceTemp(latin, StrL("&"), StrL("&&")));
++    AppendMenuW(english, latinPreset ? MF_STRING : MF_CHECKED, kChooseLatinFont, CWStrTemp(latinLabel));
++    for (int i = 0; i < dimof(kReadingPapers); i++) {
++        AppendMenuW(papers, i == paper ? MF_CHECKED : MF_STRING, kReadingPaper + i, kReadingPapers[i]);
++    }
++    AppendMenuW(menu, MF_POPUP, (UINT_PTR)fonts, epub ? L"中文字体（本书）" : L"中文字体（TXT / Markdown）");
++    AppendMenuW(menu, MF_POPUP, (UINT_PTR)english, epub ? L"英文与数字（本书）" : L"英文与数字（TXT / Markdown）");
++    AppendMenuW(menu, MF_POPUP, (UINT_PTR)papers, epub ? L"阅读背景（本书）" : L"阅读背景（TXT / Markdown）");
++    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
++}
++
++bool HandleReadingCommand(MainWindow* win, int id) {
++    int font = id - kReadingFont;
++    int paper = id - kReadingPaper;
++    bool latin = id == kChooseLatinFont || (id >= kLatinFont && id < kLatinFont + (int)dimof(kLatinFamilies));
++    bool setFont = latin || id == kReadingChooseFont || (font >= 0 && font < (int)dimof(kReadingFamilies));
++    if (id != kReadingLayout && !setFont && (paper < 0 || paper >= (int)dimof(kReadingPapers))) {
++        return false;
++    }
++    WindowTab* tab = win->CurrentTab();
++    auto target = GetReadingTarget(tab);
++    if (target == ReadingTarget::None) {
++        return true;
++    }
++    Str family;
++    if (id == kReadingChooseFont || id == kChooseLatinFont) {
++        // The native dialog pumps messages. Recheck the window and tab before saving.
++        family = ChooseReadingFont(win->hwndFrame, CurrentReadingFont(tab, target == ReadingTarget::Book, latin));
++        if (len(family) == 0 || !IsMainWindowValidAndNotClosing(win) || win->CurrentTab() != tab ||
++            GetReadingTarget(tab) != target) {
++            return true;
++        }
++    } else if (setFont) {
++        family = Str(latin ? kLatinFamilies[id - kLatinFont] : kReadingFamilies[font]);
++    }
++    auto& md = gSettings->markdownUI;
++    FileEBookUI* book = nullptr;
++    if (target == ReadingTarget::Book) {
++        FileState* fs = FileHistoryFindByPath(tab->filePath);
++        if (!fs) {
++            fs = NewFileState(tab->filePath);
++            FileHistoryAppend(fs);
++        }
++        if (!fs->eBookUI) {
++            fs->eBookUI = NewFileEBookUI();
++        }
++        book = fs->eBookUI;
++    }
++    if (id == kReadingLayout) {
++        if (!book) {
++            return true;
++        }
++        book->readingLayout = IsShuLayoutSelected(tab) ? 2 : 1;
++    } else if (latin) {
++        str::ReplaceWithCopy(book ? &book->latinFontName : &md.latinFontName, family);
++    } else if (setFont) {
++        str::ReplaceWithCopy(book ? &book->fontName : &md.fontName, family);
++    } else {
++        (book ? book->readingPaper : md.readingPaper) = paper;
++    }
++    if (book && setFont && book->readingLayout == 2) {
++        book->readingLayout = 1;
++    }
++    if (!book) {
++        SetWebDocStyles({md.fontName, md.fontSize, md.lineSpacing, md.maxContentWidth, md.preserveLineBreaks,
++                         md.readingPaper, md.latinFontName},
++                        GetWebDocStyle(FileType::HTML));
++    }
++    ScheduleSaveSettings();
++    for (WindowTab* other : win->Tabs()) {
++        if (other != tab && GetReadingTarget(other) == target && (!book || str::EqI(other->filePath, tab->filePath))) {
++            other->reloadOnFocus = true;
++        }
++    }
++    ReloadDocument(win, false);
++    return true;
++}
++
+ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
+     ReportIf(!menu);
+ 
++    if (ctx && (menuDef == menuDefView || menuDef == menuDefContext)) {
++        AppendReadingMenus(menu, ctx->tab);
++    }
+     bool isDebugMenu = menuDef == menuDefDebug;
+     bool hebrew = str::Eq(trans::GetCurrentLangCode(), StrL("he"));
+     int i = 0;
+diff --git a/src/Menu.h b/src/Menu.h
+index c4e7754..323764f 100644
+--- a/src/Menu.h
++++ b/src/Menu.h
+@@ -26,6 +26,9 @@ void DestroyMenuBarRebar(MainWindow*);
+ void ShowMenuBarRebar(MainWindow*);
+ void RebuildMenuBarButtons(MainWindow*);
+ bool IsShowingMenuBarRebar(MainWindow*);
++bool CanToggleReadingLayout(WindowTab* tab);
++bool IsShuLayoutSelected(WindowTab* tab);
++bool HandleReadingCommand(MainWindow*, int id);
+ bool HandleMenuBarCommand(MainWindow*, int cmdId, bool fromKeyboard = false);
+ WCHAR MenuKeyLetter(WCHAR c);
+ int MenuBarTitleIndexForKey(HMENU menu, WCHAR c);
+diff --git a/src/PdfDarkModeNoOp.cpp b/src/PdfDarkModeNoOp.cpp
+index e146692..fcc732b 100644
+--- a/src/PdfDarkModeNoOp.cpp
++++ b/src/PdfDarkModeNoOp.cpp
+@@ -47,7 +47,7 @@ bool EngineUsesReflowThemeCss(EngineBase* engine) {
+     return false;
+ }
+ 
+-TempStr ReflowDocumentThemeCssTemp(Color& pageBg) {
++TempStr ReflowDocumentThemeCssTemp(Color& pageBg, bool, int) {
+     pageBg = kColWhite;
+     return {};
+ }
 diff --git a/src/Settings.cpp b/src/Settings.cpp
-index 4027e9b..b494ef1 100644
+index 4027e9b..5da1396 100644
 --- a/src/Settings.cpp
 +++ b/src/Settings.cpp
-@@ -1199,7 +1199,7 @@ static const FieldInfo gSettingsFields[] = {
+@@ -267,6 +267,8 @@ static const StructInfo gChmUIInfo = {
+ static_assert(dimof(gChmUIFields) == 2);
+ 
+ static const FieldInfo gMarkdownUIFields[] = {
++    {offsetof(MarkdownUI, latinFontName), SettingType::String, (intptr_t)""},
++    {offsetof(MarkdownUI, readingPaper), SettingType::Int, 0},
+     {offsetof(MarkdownUI, maxContentWidth), SettingType::Int, 0},
+     {offsetof(MarkdownUI, fontName), SettingType::String, (intptr_t)""},
+     {offsetof(MarkdownUI, fontSize), SettingType::Float, (intptr_t)"0"},
+@@ -278,14 +280,15 @@ static const StructInfo gMarkdownUIInfo = {
+     sizeof(MarkdownUI),
+     (u16)dimof(gMarkdownUIFields),
+     gMarkdownUIFields,
+-    "MaxContentWidth\0FontName\0FontSize\0LineSpacing\0UseFixedPageUI\0PreserveLineBreaks",
+-    "maximum browser reading width in CSS pixels; 0 uses the default (980)\0font family for Markdown prose\0base text "
+-    "size in points; 0 keeps the viewer or document default\0prose line-height multiplier from 0.5 to 5; 0 keeps the "
+-    "viewer or document default\0if true, use MuPDF (cmark-gfm) to render markdown; if false, use WebView2 browser "
+-    "view when available\0if true, preserve source line breaks in Markdown; false uses standard Markdown paragraph "
+-    "wrapping",
++    "LatinFontName\0ReadingPaper\0MaxContentWidth\0FontName\0FontSize\0LineSpacing\0UseFixedPageUI\0PreserveLineBreaks",
++    "font for English and numbers (empty keeps the default)\0reading background: 0 default, 1 white, 2 cream, 3 green, "
++    "4 night\0maximum browser reading width in CSS pixels; 0 uses the default (980)\0font family for Markdown "
++    "prose\0base text size in points; 0 keeps the viewer or document default\0prose line-height multiplier from 0.5 to "
++    "5; 0 keeps the viewer or document default\0if true, use MuPDF (cmark-gfm) to render markdown; if false, use "
++    "WebView2 browser view when available\0if true, preserve source line breaks in Markdown; false uses standard "
++    "Markdown paragraph wrapping",
+     false};
+-static_assert(dimof(gMarkdownUIFields) == 6);
++static_assert(dimof(gMarkdownUIFields) == 8);
+ 
+ static const FieldInfo gHtmlUIFields[] = {
+     {offsetof(HtmlUI, fontName), SettingType::String, (intptr_t)""},
+@@ -856,6 +859,9 @@ const StructInfo gFavoriteInfo = {
+ static_assert(dimof(gFavoriteFields) == 5);
+ 
+ static const FieldInfo gFileEBookUIFields[] = {
++    {offsetof(FileEBookUI, readingLayout), SettingType::Int, 0},
++    {offsetof(FileEBookUI, latinFontName), SettingType::String, (intptr_t)""},
++    {offsetof(FileEBookUI, readingPaper), SettingType::Int, 0},
+     {offsetof(FileEBookUI, fontName), SettingType::String, (intptr_t)""},
+     {offsetof(FileEBookUI, fontSize), SettingType::Float, (intptr_t)"0"},
+     {offsetof(FileEBookUI, margin), SettingType::FloatArray, 0},
+@@ -869,16 +875,19 @@ const StructInfo gFileEBookUIInfo = {
+     sizeof(FileEBookUI),
+     (u16)dimof(gFileEBookUIFields),
+     gFileEBookUIFields,
+-    "FontName\0FontSize\0Margin\0LineSpacing\0LayoutDx\0LayoutDy\0IgnoreDocumentCSS\0CustomCSS",
+-    "font family for this document (e.g. Segoe UI, Microsoft YaHei); empty uses EBookUI.FontName\0font size in points "
+-    "for this document; 0 uses EBookUI.FontSize\0white space around the text for this document, in points; one, two or "
+-    "four values like EBookUI.Margin. empty uses EBookUI.Margin\0line-height multiplier for this document (e.g. 1.5); "
+-    "0 uses EBookUI.LineSpacing\0width of the page this document is laid out into, in points; 0 uses "
+-    "EBookUI.LayoutDx\0height of the page this document is laid out into, in points; 0 uses EBookUI.LayoutDy\0whether "
+-    "the CSS in this document is ignored: true or false; empty uses EBookUI.IgnoreDocumentCSS\0additional CSS applied "
+-    "to this document; empty uses EBookUI.CustomCSS",
++    "ReadingLayout\0LatinFontName\0ReadingPaper\0FontName\0FontSize\0Margin\0LineSpacing\0LayoutDx\0LayoutDy\0IgnoreDoc"
++    "umentCSS\0CustomCSS",
++    "ebook layout: 0 automatic, 1 ShuPDF, 2 publisher\0font for English and numbers (empty keeps the default)\0reading "
++    "background: 0 default, 1 white, 2 cream, 3 green, 4 night\0font family for this document (e.g. Segoe UI, "
++    "Microsoft YaHei); empty uses EBookUI.FontName\0font size in points for this document; 0 uses "
++    "EBookUI.FontSize\0white space around the text for this document, in points; one, two or four values like "
++    "EBookUI.Margin. empty uses EBookUI.Margin\0line-height multiplier for this document (e.g. 1.5); 0 uses "
++    "EBookUI.LineSpacing\0width of the page this document is laid out into, in points; 0 uses EBookUI.LayoutDx\0height "
++    "of the page this document is laid out into, in points; 0 uses EBookUI.LayoutDy\0whether the CSS in this document "
++    "is ignored: true or false; empty uses EBookUI.IgnoreDocumentCSS\0additional CSS applied to this document; empty "
++    "uses EBookUI.CustomCSS",
+     false};
+-static_assert(dimof(gFileEBookUIFields) == 8);
++static_assert(dimof(gFileEBookUIFields) == 11);
+ 
+ static const FieldInfo gFILETIMEFields[] = {
+     {offsetof(FILETIME, dwHighDateTime), SettingType::Int, 0},
+@@ -964,6 +973,7 @@ const FieldInfo gFileStateFields[] = {
+     {offsetof(FileState, pageCount), SettingType::Int, 0},
+     {offsetof(FileState, flatPageNo), SettingType::Int, 0},
+     {offsetof(FileState, rotation), SettingType::Int, 0},
++    {offsetof(FileState, archiveReading), SettingType::Int, 0},
+     {offsetof(FileState, brightness), SettingType::Int, 0},
+     {offsetof(FileState, contrast), SettingType::Int, 0},
+     {offsetof(FileState, windowState), SettingType::Int, 0},
+@@ -996,9 +1006,10 @@ StructInfo gFileStateInfo = {
+     gFileStateFields,
+     "Favorites\0EBookUI\0TocState\0FilePath\0DecryptionKey\0SidebarView\0DisplayMode\0Zoom\0BgCol\0TabCol\0LayerStates"
+     "\0MeasurementUnit\0ContentSha1\0MeasurementScale\0OpenCount\0LastClosedTime\0PageNo\0PageCount\0FlatPageNo\0Rotati"
+-    "on\0Brightness\0Contrast\0WindowState\0SidebarDx\0ScrollPos\0WindowPos\0IsPinned\0IsMissing\0UseDefaultState\0Show"
+-    "Toc\0DisplayR2L\0UniformPageWidth\0TrimEmptyMargins\0UserCrop\0FreePan\0FacingStepOne\0Mirror\0ReadingAutoScrollSp"
+-    "eed\0ReadColumns\0TrimTopBottom\0TrimHeadersFooters\0TrimTop\0TrimBottom\0Columns\0AutomaticColumns",
++    "on\0ArchiveReading\0Brightness\0Contrast\0WindowState\0SidebarDx\0ScrollPos\0WindowPos\0IsPinned\0IsMissing\0UseDe"
++    "faultState\0ShowToc\0DisplayR2L\0UniformPageWidth\0TrimEmptyMargins\0UserCrop\0FreePan\0FacingStepOne\0Mirror\0Rea"
++    "dingAutoScrollSpeed\0ReadColumns\0TrimTopBottom\0TrimHeadersFooters\0TrimTop\0TrimBottom\0Columns\0AutomaticColumn"
++    "s",
+     "pages of this document bookmarked in the Favorites menu\0reflowable (ebook) settings for just this document. The "
+     "block is absent until you add it; a field left empty or 0 uses the global EBookUI value. The global section's "
+     "WindowBgCol and DefaultDisplayMode are already per-document as BgCol and DisplayMode below\0data required to "
+@@ -1014,16 +1025,16 @@ StructInfo gFileStateInfo = {
+     "`bm:<bookmark>` for documents with chapters (folds in ReparseIdx; see PagePosition.cpp)\0number of pages in the "
+     "document when it was last open; 0 if unknown. Used to show reading progress on the home page\0last whole-book "
+     "page for a chapter bookmark, or 0 if pagination was incomplete\0how far pages have been rotated as a multiple of "
+-    "90 degrees\0brightness of rendered pages, -100 to 100; 0 leaves them unchanged. Set with "
+-    "CmdAdjustBrightness\0contrast of rendered pages, -100 to 100; 0 leaves them unchanged. Set with "
+-    "CmdAdjustContrast\0state of the window. 1 is normal, 2 is maximized, 3 is fullscreen, 4 is minimized\0width of "
+-    "the bookmarks / favorites sidebar in screen pixels, as last resized\0how far this document has been scrolled (in "
+-    "x and y direction)\0default position (can be on any monitor)\0if true, the document is \"pinned\" to the "
+-    "Frequently Read list, so that recently opened documents don't displace it\0if true, the file is considered "
+-    "missing and won't be shown in any list\0if true, this document opens with the global defaults instead of the "
+-    "values below\0if true, show the table of contents (Bookmarks) sidebar when the document has one\0if true, the "
+-    "document is displayed right-to-left in facing and book view modes\0if true, percentage zoom scales every page to "
+-    "the width page 1 has at that zoom level\0if true, empty margins around page content are trimmed from "
++    "90 degrees\0mixed archive reading mode: 0 automatic, 1 text, 2 images\0brightness of rendered pages, -100 to 100; "
++    "0 leaves them unchanged. Set with CmdAdjustBrightness\0contrast of rendered pages, -100 to 100; 0 leaves them "
++    "unchanged. Set with CmdAdjustContrast\0state of the window. 1 is normal, 2 is maximized, 3 is fullscreen, 4 is "
++    "minimized\0width of the bookmarks / favorites sidebar in screen pixels, as last resized\0how far this document "
++    "has been scrolled (in x and y direction)\0default position (can be on any monitor)\0if true, the document is "
++    "\"pinned\" to the Frequently Read list, so that recently opened documents don't displace it\0if true, the file is "
++    "considered missing and won't be shown in any list\0if true, this document opens with the global defaults instead "
++    "of the values below\0if true, show the table of contents (Bookmarks) sidebar when the document has one\0if true, "
++    "the document is displayed right-to-left in facing and book view modes\0if true, percentage zoom scales every page "
++    "to the width page 1 has at that zoom level\0if true, empty margins around page content are trimmed from "
+     "display\0part of every page that is shown, set with CmdTrimPagesToSelection; all zeros shows whole pages\0if "
+     "true, the view can be panned past the page edges, so any part of a page can be brought to the center of the "
+     "window\0if true, facing and book view move one page at a time: pages 1-2, then 2-3, then 3-4\0if true, pages are "
+@@ -1036,7 +1047,7 @@ StructInfo gFileStateInfo = {
+     "page, 2 facing), 2 to 8 is an explicit column count (View / Columns)\0if true, show as many pages side by side as "
+     "fit in the window at the current zoom (View / Columns)",
+     false};
+-static_assert(dimof(gFileStateFields) == 45);
++static_assert(dimof(gFileStateFields) == 46);
+ 
+ static const FieldInfo gPointF_2_Fields[] = {
+     {offsetof(PointF, x), SettingType::Float, (intptr_t)"0"},
+@@ -1199,7 +1210,7 @@ static const FieldInfo gSettingsFields[] = {
       gEnumSettingsHomePageSortBy, nullptr},
      {offsetof(Settings, homePageViewMode), SettingType::String, (intptr_t)"thumbnails", false, false,
       gEnumSettingsHomePageViewMode, nullptr},
@@ -1578,7 +2332,7 @@ index 4027e9b..b494ef1 100644
       gEnumSettingsThumbnailsType, nullptr},
      {offsetof(Settings, thumbnailCacheDir), SettingType::String, 0},
      {offsetof(Settings, filePicker), SettingType::String, (intptr_t)"os", false, false, gEnumSettingsFilePicker,
-@@ -1472,8 +1472,8 @@ const StructInfo gSettingsInfo = {
+@@ -1472,8 +1483,8 @@ const StructInfo gSettingsInfo = {
      "the home page's documents: opened (the most recently opened first) or closed (the most recently closed first). "
      "HomePageSortByFrequentlyRead takes precedence\0how the home page shows the document history: thumbnails (a grid "
      "of page previews) or list (one row per file)\0how the home page thumbnail is made from a document's first page: "
@@ -1589,8 +2343,65 @@ index 4027e9b..b494ef1 100644
      "re-creates the thumbnails of the files that still exist in a background process\0directory for the home page "
      "thumbnails. Empty uses sumatrapdfcache in the directory of the settings file. A relative path is relative to that "
      "directory. Clearing the cache deletes only thumbnail files from it\0file open dialog used by Open File: os "
+diff --git a/src/Settings.h b/src/Settings.h
+index 8287111..36db7ae 100644
+--- a/src/Settings.h
++++ b/src/Settings.h
+@@ -255,6 +255,12 @@ struct Favorite {
+ // DefaultDisplayMode are already per-document as BgCol and DisplayMode
+ // below
+ struct FileEBookUI {
++    // ebook layout: 0 automatic, 1 ShuPDF, 2 publisher
++    int readingLayout;
++    // font for English and numbers (empty keeps the default)
++    Str latinFontName;
++    // reading background: 0 default, 1 white, 2 cream, 3 green, 4 night
++    int readingPaper;
+     // font family for this document (e.g. Segoe UI, Microsoft YaHei);
+     // empty uses EBookUI.FontName
+     Str fontName;
+@@ -347,6 +353,8 @@ struct FileState {
+     int flatPageNo;
+     // how far pages have been rotated as a multiple of 90 degrees
+     int rotation;
++    // mixed archive reading mode: 0 automatic, 1 text, 2 images
++    int archiveReading;
+     // brightness of rendered pages, -100 to 100; 0 leaves them unchanged.
+     // Set with CmdAdjustBrightness
+     int brightness;
+@@ -977,6 +985,10 @@ struct ReadingBar {
+ // customization options for Markdown UI. If UseFixedPageUI is true,
+ // MuPDF is used; otherwise WebView2 browser view is used when available
+ struct MarkdownUI {
++    // font for English and numbers (empty keeps the default)
++    Str latinFontName;
++    // reading background: 0 default, 1 white, 2 cream, 3 green, 4 night
++    int readingPaper;
+     // maximum browser reading width in CSS pixels; 0 uses the default
+     // (980)
+     int maxContentWidth;
+@@ -1129,8 +1141,8 @@ struct Settings {
+     // page previews) or list (one row per file)
+     Str homePageViewMode;
+     // how the home page thumbnail is made from a document's first page:
+-    // legacy (the top of the page, cropped to a 212x150 frame), full (the
+-    // whole page, scaled to fit a 150x212 frame) or lastread (like full,
++    // legacy (the top of the page, cropped to an 848x600 frame), full (the
++    // whole page, scaled to fit a 600x848 frame) or lastread (like full,
+     // but of the page the document was last read at, updated when it is
+     // closed). Changing it re-creates the thumbnails of the files that
+     // still exist in a background process
+@@ -1686,7 +1698,7 @@ struct FieldInfo;
+ struct StructInfo;
+ extern const StructInfo gFavoriteInfo;
+ extern const StructInfo gFileEBookUIInfo;
+-extern const FieldInfo gFileStateFields[45];
++extern const FieldInfo gFileStateFields[46];
+ extern StructInfo gFileStateInfo;
+ extern const StructInfo gTabStateInfo;
+ extern const StructInfo gSessionDataInfo;
 diff --git a/src/SumatraPDF.cpp b/src/SumatraPDF.cpp
-index c7282dd..c2f622d 100644
+index c7282dd..a7617e4 100644
 --- a/src/SumatraPDF.cpp
 +++ b/src/SumatraPDF.cpp
 @@ -187,7 +187,7 @@ using Gdiplus::SolidBrush;
@@ -1602,7 +2413,69 @@ index c7282dd..c2f622d 100644
  
  // used to show it in debug, but is not very useful,
  // so always disable
-@@ -1202,6 +1202,9 @@ void ControllerCallbackHandler::RequestPredictiveRendering(DisplayModel* dm, int
+@@ -664,6 +664,42 @@ class HwndPasswordUI : public PasswordUI {
+     explicit HwndPasswordUI(HWND hwnd) : hwnd(hwnd), pwdIdx(0) {}
+ 
+     Str GetPassword(Str path, u8* fileDigest, u8 decryptionKeyOut[32], bool* saveKey) override;
++    void ArchiveTextTooLarge() override {
++        if (hwnd && IsWindow(hwnd) && !IsStressTesting()) {
++            TaskDialog(hwnd, nullptr, L"书树 · ShuPDF", L"包内文字超出阅读上限",
++                       L"单篇 TXT 不超过 100 MiB，解压后的正文合计不超过 500 MiB。请拆分后再打开。", TDCBF_OK_BUTTON,
++                       TD_INFORMATION_ICON, nullptr);
++        }
++    }
++
++    bool CanLoadArchiveInBackground() override { return true; }
++
++    ArchiveReading ChooseArchiveReading(Str path) override {
++        FileState* fs = FileHistoryFindByPath(path);
++        if (fs && !(hwnd && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) &&
++            (fs->archiveReading == (int)ArchiveReading::Text || fs->archiveReading == (int)ArchiveReading::Images)) {
++            return (ArchiveReading)fs->archiveReading;
++        }
++        if (IsStressTesting() || !hwnd || !IsWindow(hwnd)) {
++            return ArchiveReading::Images;
++        }
++        TASKDIALOG_BUTTON buttons[] = {{100, L"读文字"}, {101, L"看图片"}, {IDCANCEL, L"取消"}};
++        TASKDIALOGCONFIG cfg{};
++        cfg.cbSize = sizeof(cfg);
++        cfg.hwndParent = hwnd;
++        cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
++        cfg.pszWindowTitle = L"书树 · ShuPDF";
++        cfg.pszMainInstruction = L"压缩包里同时有文字和图片，想怎么读？";
++        cfg.pszContent = CWStrTemp(path::GetBaseNameTemp(path));
++        cfg.pszFooter = L"下次打开时按住 Shift 可重新选择。";
++        cfg.cButtons = dimof(buttons);
++        cfg.pButtons = buttons;
++        cfg.nDefaultButton = 100;
++        int pressed = IDCANCEL;
++        TaskDialogIndirect(&cfg, &pressed, nullptr, nullptr);
++        return pressed == 100 ? ArchiveReading::Text : pressed == 101 ? ArchiveReading::Images : ArchiveReading::Cancel;
++    }
++
+     bool ConfirmCaj2pdfDownload() override;
+ };
+ 
+@@ -1147,7 +1183,18 @@ void ControllerCallbackHandler::TocChanged(DocController* ctrl) {
+         return;
+     }
+     if (win->tocLoaded) {
++        TempStr filter;
++        if (tab->currToc && win->tocTreeView && tab->GetEngine() &&
++            tab->GetEngine()->archiveReading == ArchiveReading::Text) {
++            UpdateTocExpansionState(tab->tocState, win->tocTreeView, tab->currToc);
++            if (win->tocFilterEdit) {
++                filter = win->tocFilterEdit->GetTextTemp();
++            }
++        }
+         ReloadTocTree(tab);
++        if (len(filter) && win->tocFilterEdit && win->tocLoaded) {
++            win->tocFilterEdit->SetText(filter);
++        }
+     } else if (tab->showToc) {
+         SetTocVisibility(win, true);
+     }
+@@ -1202,6 +1249,9 @@ void ControllerCallbackHandler::RequestPredictiveRendering(DisplayModel* dm, int
      if (!dm) {
          return;
      }
@@ -1612,7 +2485,7 @@ index c7282dd..c2f622d 100644
      gRenderCache->RequestPredictiveRendering(dm, originPageNo, pages, nPages);
  }
  
-@@ -1886,10 +1889,10 @@ static void SetFrameTitleForTab(WindowTab* tab, bool needRefresh) {
+@@ -1886,10 +1936,10 @@ static void SetFrameTitleForTab(WindowTab* tab, bool needRefresh) {
  
      TempStr s;
      if (!IsUIRtl()) {
@@ -1625,7 +2498,19 @@ index c7282dd..c2f622d 100644
      }
      if (needRefresh && tab->ctrl) {
          // TODO: this isn't visible when tabs are used
-@@ -2166,6 +2169,15 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+@@ -2100,6 +2150,11 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+     int rotation = 0;
+     Str path = args->FilePath();
+     DisplayModel* dmForToc = ctrl ? ctrl->AsFixed() : nullptr;
++    if (fs && dmForToc && dmForToc->GetEngine() && dmForToc->GetEngine()->archiveReading != ArchiveReading::Auto &&
++        fs->archiveReading != (int)dmForToc->GetEngine()->archiveReading) {
++        // A comic page number and reading direction do not transfer to the text in the same archive.
++        fs = nullptr;
++    }
+     bool showToc = showTocByDefault(path, dmForToc ? dmForToc->GetEngine() : nullptr);
+     bool showAsFullScreen = WIN_STATE_FULLSCREEN == gSettings->windowState;
+     int showType = SW_NORMAL;
+@@ -2166,6 +2221,16 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
      InvalidateFindForDocumentChange(win);
  
      EngineBase* engine = tab->GetEngine();
@@ -1633,7 +2518,8 @@ index c7282dd..c2f622d 100644
 +    // A .fb2.zip is a book, and a lone JPEG stays an image.
 +    bool comic = engine && (engine->kind == kindEngineComicBooks || engine->kind == kindEngineImageDir);
 +    FileType bookType = engine && !comic ? GuessFileTypeFromName(path, true) : FileType::Unknown;
-+    bool ebook = bookType == FileType::Epub || bookType == FileType::Mobi || bookType == FileType::Fb2 ||
++    bool txt = bookType == FileType::Txt || (engine && engine->archiveReading == ArchiveReading::Text);
++    bool ebook = txt || bookType == FileType::Epub || bookType == FileType::Mobi || bookType == FileType::Fb2 ||
 +                 bookType == FileType::Fb2z || bookType == FileType::PalmDoc || bookType == FileType::Lit;
 +    if (dmForToc) {
 +        dmForToc->bookPageTurns = comic || ebook;
@@ -1641,7 +2527,7 @@ index c7282dd..c2f622d 100644
      if (engine) {
          engine->hideAnnotations = tab->hideAnnotations;
          float imageZoom = gSettings->imageUI.defaultZoomFloat;
-@@ -2177,7 +2189,13 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+@@ -2177,7 +2242,13 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
          if (!fs) {
              displayMode = DisplayModeForNewDocument(path, engine);
              zoomVirtual = ZoomForNewDocument(path, engine, zoomVirtual);
@@ -1656,7 +2542,7 @@ index c7282dd..c2f622d 100644
                  ApplyPageAspectView(engine, &displayMode, &zoomVirtual);
              }
          }
-@@ -2268,12 +2286,12 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
+@@ -2268,12 +2339,12 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
              // it: a remembered `false` is indistinguishable from "never
              // chosen", so it must not overrule the document. Only a
              // remembered `true` is restored on top. Anything that says
@@ -1671,7 +2557,7 @@ index c7282dd..c2f622d 100644
              }
              if (prevCtrl && prevCtrl->AsFixed() && str::Eq(win->ctrl->GetFilePath(), prevCtrl->GetFilePath())) {
                  gRenderCache->KeepForDisplayModel(prevCtrl->AsFixed(), dm);
-@@ -5187,11 +5205,27 @@ void UpdateDocumentColors() {
+@@ -5187,11 +5258,27 @@ void UpdateDocumentColors() {
      bool grayscale = gSettings->fixedPageUI.grayscale;
      int nightLight = NightLightStrength();
  
@@ -1699,7 +2585,7 @@ index c7282dd..c2f622d 100644
          return; // colors didn't change
      }
      s_lastPreservePdfImages = preservePdfImages;
-@@ -5436,7 +5470,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool
+@@ -5436,7 +5523,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool
          }
          HideCanvasScrollbars(win);
          win->RedrawAllIncludingNonClient();
@@ -1708,7 +2594,18 @@ index c7282dd..c2f622d 100644
          ReportIf(win->TabCount() != 0 || win->CurrentTab());
      }
  
-@@ -12063,6 +12097,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+@@ -11000,6 +11087,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+ 
+     WindowTab* tab = win->CurrentTab();
+ 
++    if (HandleReadingCommand(win, cmdId)) {
++        return 0;
++    }
++
+     // a Shortcuts / toolbar entry is a clone with its own id, so map it back to
+     // the command it stands for before anything dispatches on the id (#6184)
+     CustomCommand* cmd = FindCustomCommand(cmdId);
+@@ -12063,6 +12154,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                  return 0;
              }
              int n = GetCommandIntArg(cmd, kCmdArgN, 1);
@@ -1726,7 +2623,7 @@ index c7282dd..c2f622d 100644
              for (int i = 0; i < n; i++) {
                  if (cmdId == CmdGoToPrevPage) {
                      ctrl->GoToPrevPage();
-@@ -12070,6 +12115,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+@@ -12070,6 +12172,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                      ctrl->GoToNextPage();
                  }
              }
@@ -1736,7 +2633,7 @@ index c7282dd..c2f622d 100644
              OnDocumentVerticalScrollIntent(win, cmdId == CmdGoToNextPage);
              ReadAloudOnUserViewChanged(win);
              break;
-@@ -12297,7 +12345,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
+@@ -12297,7 +12402,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
              break;
  
          case CmdCheckUpdate:
@@ -1745,7 +2642,7 @@ index c7282dd..c2f622d 100644
              break;
  
          case CmdInstallPrereleaseUpdate:
-@@ -17824,6 +17872,17 @@ static void InstallSumatraCrashHandler(bool localOnly) {
+@@ -17824,6 +17929,17 @@ static void InstallSumatraCrashHandler(bool localOnly) {
  int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevInstance*/, _In_ LPSTR /*lpCmdLine*/,
                       _In_ int /*nCmdShow*/) {
      InitStartupTiming();
@@ -1763,7 +2660,7 @@ index c7282dd..c2f622d 100644
      int exitCode = 1; // by default it's error
      int nWithDde = 0;
      MainWindow* win = nullptr;
-@@ -17910,6 +17969,13 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
+@@ -17910,6 +18026,13 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
          StartPerfLog();
      }
      ApplyHtmlBackendFlag(flags.htmlBackend);
@@ -1777,7 +2674,7 @@ index c7282dd..c2f622d 100644
      if (flags.appdataDir) {
          // a path we can't create (e.g. pasted with a stray quote) falls back to the default
          Str dir = path::NormalizeTemp(flags.appdataDir);
-@@ -18185,6 +18251,24 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
+@@ -18185,6 +18308,24 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
      LogStartupTime(StrL("settings-load-begin"));
      LoadSettings();
      UpdateSettings(flags);
@@ -1802,7 +2699,7 @@ index c7282dd..c2f622d 100644
      LogStartupTime(StrL("settings-load-end"));
  
      // UpdateDocumentColors() keeps it in sync after this
-@@ -18192,6 +18276,7 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
+@@ -18192,6 +18333,7 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE /*hPrevIns
      AtomicIntSet(&gRenderCache->nightLight, NightLightStrength());
  
      SetCurrentLang(flags.lang ? flags.lang : gSettings->uiLanguage);
@@ -1810,7 +2707,7 @@ index c7282dd..c2f622d 100644
      if (flags.showPrintersDialog) {
          // -console / -silent: list to stdout only, no dialog window (#5810)
          ShowPrintersDialog(flags.silent || flags.showConsole);
-@@ -18590,7 +18675,9 @@ ContinueOpenWindow:
+@@ -18590,7 +18732,9 @@ ContinueOpenWindow:
              }
              continue;
          }
@@ -1820,7 +2717,7 @@ index c7282dd..c2f622d 100644
          if (!win) {
              exitCode++;
              continue;
-@@ -18700,7 +18787,7 @@ ContinueOpenWindow:
+@@ -18700,7 +18844,7 @@ ContinueOpenWindow:
      //  \Documents is a good directory to use
      ChangeCurrDirToDocuments();
  
@@ -1830,7 +2727,7 @@ index c7282dd..c2f622d 100644
      if (IsDebuggerPresent()) {
          // helps when running from 10x under debugger
 diff --git a/src/SumatraPDF.rc b/src/SumatraPDF.rc
-index c59b446..8418d76 100644
+index c59b446..328d86b 100644
 --- a/src/SumatraPDF.rc
 +++ b/src/SumatraPDF.rc
 @@ -28,8 +28,8 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
@@ -1839,8 +2736,8 @@ index c59b446..8418d76 100644
  VS_VERSION_INFO VERSIONINFO
 - FILEVERSION VER_RESOURCE
 - PRODUCTVERSION VER_RESOURCE
-+ FILEVERSION 1,0,4,0
-+ PRODUCTVERSION 1,0,4,0
++ FILEVERSION 1,0,5,0
++ PRODUCTVERSION 1,0,5,0
   FILEFLAGSMASK 0x0L
  #ifdef _DEBUG
   FILEFLAGS 0x1L
@@ -1851,13 +2748,13 @@ index c59b446..8418d76 100644
 -            VALUE "FileDescription", kAppName
 -            VALUE "FileVersion", VER_RESOURCE_STR
 +            VALUE "FileDescription", "ShuPDF"
-+            VALUE "FileVersion", "1.0.4"
++            VALUE "FileVersion", "1.0.5"
              VALUE "LegalCopyright", kCopyrightStr
 -            VALUE "ProductName", kAppName
 -            VALUE "ProductVersion", VER_RESOURCE_STR
 -            VALUE "CompanyName", kPublisherStr
 +            VALUE "ProductName", "ShuPDF"
-+            VALUE "ProductVersion", "1.0.4"
++            VALUE "ProductVersion", "1.0.5"
 +            VALUE "CompanyName", "ShuPDF"
          END
      END
@@ -1878,10 +2775,10 @@ index c59b446..8418d76 100644
  3                       ICON "gfx\\epub-32bit.ico"
  4                       ICON "gfx\\cbx-32bit.ico"
 diff --git a/src/TableOfContents.cpp b/src/TableOfContents.cpp
-index 6e5f1c6..a9bc7b7 100644
+index 6e5f1c6..80b3c2d 100644
 --- a/src/TableOfContents.cpp
 +++ b/src/TableOfContents.cpp
-@@ -733,7 +733,12 @@ void LoadTocTree(MainWindow* win) {
+@@ -733,7 +733,13 @@ void LoadTocTree(MainWindow* win) {
  
      UpdateControlsColors(win);
      SetInitialExpandState(tocTree->root, tab->tocState);
@@ -1889,7 +2786,8 @@ index 6e5f1c6..a9bc7b7 100644
 +    // Two volumes can still contain thousands of pages. Respect the folder
 +    // defaults and the reader's own expansion state in image collections.
 +    auto* engine = tab->GetEngine();
-+    if (!engine || (engine->kind != kindEngineComicBooks && engine->kind != kindEngineImageDir)) {
++    if (!engine || (engine->kind != kindEngineComicBooks && engine->kind != kindEngineImageDir &&
++                    engine->archiveReading != ArchiveReading::Text)) {
 +        AutoExpandTopLevelItems(outline);
 +    }
  
@@ -1935,6 +2833,134 @@ index 14fc557..d2deccf 100644
      }
      HideSelectionToolbar(win);
      ReadingAutoScrollHideBar(win);
+diff --git a/src/Toolbar.cpp b/src/Toolbar.cpp
+index 827136b..3ddfd37 100644
+--- a/src/Toolbar.cpp
++++ b/src/Toolbar.cpp
+@@ -362,6 +362,11 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility) {
+         bool isEnabled = IsCmdEnabled(win, cmdId, ctx);
+         SetToolbarButtonEnabledByIdx(win, i, isEnabled);
+ 
++        if (cmdId == kReadingLayout && CanToggleReadingLayout(win->CurrentTab())) {
++            bool active = IsShuLayoutSelected(win->CurrentTab());
++            SetToolbarButtonCheckedByIdx(win, i, active);
++            SetToolbarButtonToolTipByIdx(win, i, cmdId, active ? StrL("切换到原书排版") : StrL("切换到书树排版"));
++        }
+         if (cmdId == CmdToggleAutoOcr) {
+             auto* tab = win->CurrentTab();
+             SetToolbarButtonCheckedByIdx(win, i, tab && tab->autoOcr);
+diff --git a/src/base/Archive.cpp b/src/base/Archive.cpp
+index fd20c6c..d37250e 100644
+--- a/src/base/Archive.cpp
++++ b/src/base/Archive.cpp
+@@ -686,7 +686,7 @@ bool Archive::OpenUnrarFallback(Str rarPath, bool eagerLoad) {
+         FileInfo* i = AllocArray<FileInfo>(a);
+         i->fileId = fileId;
+         i->fileSizeUncompressed = (int)rarHeader.UnpSize;
+-        i->filePos = 0;
++        i->filePos = nHeaders - 1;
+         i->fileTime = (i64)rarHeader.FileTime;
+         i->name = str::Dup(a, name);
+         i->isDir = (rarHeader.Flags & RHDF_DIRECTORY) != 0;
+@@ -754,3 +754,77 @@ bool Archive::OpenUnrarFallback(Str, bool) {
+ }
+ 
+ #endif
++
++void Archive::ReadSequential(Visitor& visitor) {
++    int id = 0;
++#if OS_WIN
++    if (LoadedUsingUnrarDll()) {
++        UnrarData buf;
++        buf.password = password;
++        HANDLE h = OpenUnrarFile(CWStrTemp(rarFilePath_), &buf);
++        if (!h) {
++            return;
++        }
++        AutoCall close(RARCloseArchive, h);
++        RARHeaderDataEx header{};
++        for (int pos = 0; id < len(fileInfos_) && !visitor.Cancelled(); pos++) {
++            if (RARReadHeaderEx(h, &header) != 0) {
++                break;
++            }
++            auto* fi = fileInfos_[id];
++            if (pos != fi->filePos || !visitor.Wanted(id++)) {
++                if (RARProcessFile(h, RAR_SKIP, nullptr, nullptr) != 0) {
++                    break;
++                }
++                continue;
++            }
++            int size = fi->fileSizeUncompressed;
++            if (header.UnpSizeHigh || header.UnpSize != (unsigned)size) {
++                break;
++            }
++            u8* data = AllocArray<u8>(size + kZeroPaddingCount);
++            if (!data) {
++                break;
++            }
++            defer {
++                free(data);
++            };
++            buf.d = buf.curr = data;
++            buf.sz = size;
++            int res = RARProcessFile(h, RAR_TEST, nullptr, nullptr);
++            bool ok = res == 0 && buf.curr - buf.d == size;
++            buf.d = buf.curr = nullptr;
++            buf.sz = 0;
++            if (!ok) {
++                break;
++            }
++            visitor.OnData(fi->fileId, Str((char*)data, size));
++        }
++        return;
++    }
++#endif
++    auto* stream = OpenLibarchiveSource(this);
++    if (!stream) {
++        return;
++    }
++    AutoCall close(archive_read_free, stream);
++    struct archive_entry* entry;
++    for (int pos = 0; id < len(fileInfos_) && !visitor.Cancelled() && NextHeader(stream, &entry); pos++) {
++        auto* fi = fileInfos_[id];
++        if (pos != fi->filePos || !visitor.Wanted(id++)) {
++            archive_read_data_skip(stream);
++            continue;
++        }
++        if (archive_entry_size(entry) != fi->fileSizeUncompressed) {
++            break;
++        }
++        FileInfo tmp{};
++        tmp.fileSizeUncompressed = fi->fileSizeUncompressed;
++        EagerLoadEntry(stream, &tmp);
++        if (!tmp.data) {
++            break;
++        }
++        visitor.OnData(fi->fileId, Str(tmp.data, tmp.fileSizeUncompressed));
++        free(tmp.data);
++    }
++}
+diff --git a/src/base/Archive.h b/src/base/Archive.h
+index 2958a80..95213ce 100644
+--- a/src/base/Archive.h
++++ b/src/base/Archive.h
+@@ -81,6 +81,16 @@ struct Archive {
+     bool ParseEntries(struct archive* a, bool eagerLoad);
+ 
+     bool OpenUnrarFallback(Str rarPathUtf, bool eagerLoad);
++    // A separate stream for bulk reads. Other threads can still seek directly
++    // to an individual member using ReadEntry without waiting for this pass.
++    struct Visitor {
++        virtual ~Visitor() = default;
++        virtual bool Cancelled() = 0;
++        virtual bool Wanted(int id) = 0;
++        virtual void OnData(int id, Str bytes) = 0;
++    };
++    void ReadSequential(Visitor& visitor);
++
+     Str ReadUnrarEntry(FileInfo* fi, int toRead, bool* permanent);
+     Str ReadLibarchiveEntry(FileInfo* fi, int toRead, bool* permanent);
+     Str ReadEntry(FileInfo* fi, int toRead, bool* permanent);
 diff --git a/src/base/Pixmap.cpp b/src/base/Pixmap.cpp
 index 769cb45..10f8fbf 100644
 --- a/src/base/Pixmap.cpp
@@ -1975,11 +3001,193 @@ index 7657a78..3e37418 100644
  bool BlitPixmapRegion(Pixmap* p, HDC hdc, Rect target, Rect source);
  bool BlitPixmapDibBits(const Pixmap* p, HDC hdc, Rect target, Rect source);
  Pixmap* PixmapFromHBITMAP(HBITMAP hbmp, Size size, HANDLE hMap = nullptr);
+diff --git a/src/ng/Settings.cpp b/src/ng/Settings.cpp
+index 6fc0b6c..15ea219 100644
+--- a/src/ng/Settings.cpp
++++ b/src/ng/Settings.cpp
+@@ -267,6 +267,8 @@ static const StructInfo gChmUIInfo = {
+ static_assert(dimof(gChmUIFields) == 2);
+ 
+ static const FieldInfo gMarkdownUIFields[] = {
++    {offsetof(MarkdownUI, latinFontName), SettingType::String, (intptr_t)""},
++    {offsetof(MarkdownUI, readingPaper), SettingType::Int, 0},
+     {offsetof(MarkdownUI, maxContentWidth), SettingType::Int, 0},
+     {offsetof(MarkdownUI, fontName), SettingType::String, (intptr_t)""},
+     {offsetof(MarkdownUI, fontSize), SettingType::Float, (intptr_t)"0"},
+@@ -278,14 +280,15 @@ static const StructInfo gMarkdownUIInfo = {
+     sizeof(MarkdownUI),
+     (u16)dimof(gMarkdownUIFields),
+     gMarkdownUIFields,
+-    "MaxContentWidth\0FontName\0FontSize\0LineSpacing\0UseFixedPageUI\0PreserveLineBreaks",
+-    "maximum browser reading width in CSS pixels; 0 uses the default (980)\0font family for Markdown prose\0base text "
+-    "size in points; 0 keeps the viewer or document default\0prose line-height multiplier from 0.5 to 5; 0 keeps the "
+-    "viewer or document default\0if true, use MuPDF (cmark-gfm) to render markdown; if false, use WebView2 browser "
+-    "view when available\0if true, preserve source line breaks in Markdown; false uses standard Markdown paragraph "
+-    "wrapping",
++    "LatinFontName\0ReadingPaper\0MaxContentWidth\0FontName\0FontSize\0LineSpacing\0UseFixedPageUI\0PreserveLineBreaks",
++    "font for English and numbers (empty keeps the default)\0reading background: 0 default, 1 white, 2 cream, 3 green, "
++    "4 night\0maximum browser reading width in CSS pixels; 0 uses the default (980)\0font family for Markdown "
++    "prose\0base text size in points; 0 keeps the viewer or document default\0prose line-height multiplier from 0.5 to "
++    "5; 0 keeps the viewer or document default\0if true, use MuPDF (cmark-gfm) to render markdown; if false, use "
++    "WebView2 browser view when available\0if true, preserve source line breaks in Markdown; false uses standard "
++    "Markdown paragraph wrapping",
+     false};
+-static_assert(dimof(gMarkdownUIFields) == 6);
++static_assert(dimof(gMarkdownUIFields) == 8);
+ 
+ static const FieldInfo gHtmlUIFields[] = {
+     {offsetof(HtmlUI, fontName), SettingType::String, (intptr_t)""},
+@@ -857,6 +860,9 @@ const StructInfo gFavoriteInfo = {
+ static_assert(dimof(gFavoriteFields) == 5);
+ 
+ static const FieldInfo gFileEBookUIFields[] = {
++    {offsetof(FileEBookUI, readingLayout), SettingType::Int, 0},
++    {offsetof(FileEBookUI, latinFontName), SettingType::String, (intptr_t)""},
++    {offsetof(FileEBookUI, readingPaper), SettingType::Int, 0},
+     {offsetof(FileEBookUI, fontName), SettingType::String, (intptr_t)""},
+     {offsetof(FileEBookUI, fontSize), SettingType::Float, (intptr_t)"0"},
+     {offsetof(FileEBookUI, margin), SettingType::FloatArray, 0},
+@@ -870,16 +876,19 @@ const StructInfo gFileEBookUIInfo = {
+     sizeof(FileEBookUI),
+     (u16)dimof(gFileEBookUIFields),
+     gFileEBookUIFields,
+-    "FontName\0FontSize\0Margin\0LineSpacing\0LayoutDx\0LayoutDy\0IgnoreDocumentCSS\0CustomCSS",
+-    "font family for this document (e.g. Segoe UI, Microsoft YaHei); empty uses EBookUI.FontName\0font size in points "
+-    "for this document; 0 uses EBookUI.FontSize\0white space around the text for this document, in points; one, two or "
+-    "four values like EBookUI.Margin. empty uses EBookUI.Margin\0line-height multiplier for this document (e.g. 1.5); "
+-    "0 uses EBookUI.LineSpacing\0width of the page this document is laid out into, in points; 0 uses "
+-    "EBookUI.LayoutDx\0height of the page this document is laid out into, in points; 0 uses EBookUI.LayoutDy\0whether "
+-    "the CSS in this document is ignored: true or false; empty uses EBookUI.IgnoreDocumentCSS\0additional CSS applied "
+-    "to this document; empty uses EBookUI.CustomCSS",
++    "ReadingLayout\0LatinFontName\0ReadingPaper\0FontName\0FontSize\0Margin\0LineSpacing\0LayoutDx\0LayoutDy\0IgnoreDoc"
++    "umentCSS\0CustomCSS",
++    "ebook layout: 0 automatic, 1 ShuPDF, 2 publisher\0font for English and numbers (empty keeps the default)\0reading "
++    "background: 0 default, 1 white, 2 cream, 3 green, 4 night\0font family for this document (e.g. Segoe UI, "
++    "Microsoft YaHei); empty uses EBookUI.FontName\0font size in points for this document; 0 uses "
++    "EBookUI.FontSize\0white space around the text for this document, in points; one, two or four values like "
++    "EBookUI.Margin. empty uses EBookUI.Margin\0line-height multiplier for this document (e.g. 1.5); 0 uses "
++    "EBookUI.LineSpacing\0width of the page this document is laid out into, in points; 0 uses EBookUI.LayoutDx\0height "
++    "of the page this document is laid out into, in points; 0 uses EBookUI.LayoutDy\0whether the CSS in this document "
++    "is ignored: true or false; empty uses EBookUI.IgnoreDocumentCSS\0additional CSS applied to this document; empty "
++    "uses EBookUI.CustomCSS",
+     false};
+-static_assert(dimof(gFileEBookUIFields) == 8);
++static_assert(dimof(gFileEBookUIFields) == 11);
+ 
+ static const FieldInfo gFILETIMEFields[] = {
+     {offsetof(FILETIME, dwHighDateTime), SettingType::Int, 0},
+diff --git a/src/ng/Settings.h b/src/ng/Settings.h
+index 473c790..96a2205 100644
+--- a/src/ng/Settings.h
++++ b/src/ng/Settings.h
+@@ -255,6 +255,12 @@ struct Favorite {
+ // DefaultDisplayMode are already per-document as BgCol and DisplayMode
+ // below
+ struct FileEBookUI {
++    // ebook layout: 0 automatic, 1 ShuPDF, 2 publisher
++    int readingLayout;
++    // font for English and numbers (empty keeps the default)
++    Str latinFontName;
++    // reading background: 0 default, 1 white, 2 cream, 3 green, 4 night
++    int readingPaper;
+     // font family for this document (e.g. Segoe UI, Microsoft YaHei);
+     // empty uses EBookUI.FontName
+     Str fontName;
+@@ -973,6 +979,10 @@ struct ReadingBar {
+ // customization options for Markdown UI. If UseFixedPageUI is true,
+ // MuPDF is used; otherwise WebView2 browser view is used when available
+ struct MarkdownUI {
++    // font for English and numbers (empty keeps the default)
++    Str latinFontName;
++    // reading background: 0 default, 1 white, 2 cream, 3 green, 4 night
++    int readingPaper;
+     // maximum browser reading width in CSS pixels; 0 uses the default
+     // (980)
+     int maxContentWidth;
+diff --git a/src/shared/AppSettings.cpp b/src/shared/AppSettings.cpp
+index 4e1c873..d06761d 100644
+--- a/src/shared/AppSettings.cpp
++++ b/src/shared/AppSettings.cpp
+@@ -1015,7 +1015,8 @@ bool LoadSettings() {
+         SetDefaultChmFont(EbookFontNameFromSetting(gprefs->chmUI.fontName));
+         auto& md = gprefs->markdownUI;
+         auto& html = gprefs->htmlUI;
+-        SetWebDocStyles({md.fontName, md.fontSize, md.lineSpacing, md.maxContentWidth, md.preserveLineBreaks},
++        SetWebDocStyles({md.fontName, md.fontSize, md.lineSpacing, md.maxContentWidth, md.preserveLineBreaks,
++                         md.readingPaper, md.latinFontName},
+                         {html.fontName, html.fontSize, html.lineSpacing});
+     }
+ 
+@@ -1814,6 +1815,9 @@ FileEBookUI* CopyFileEBookUI(const FileEBookUI* src) {
+     }
+     auto* res = NewFileEBookUI();
+     str::ReplaceWithCopy(&res->fontName, src->fontName);
++    str::ReplaceWithCopy(&res->latinFontName, src->latinFontName);
++    res->readingPaper = src->readingPaper;
++    res->readingLayout = src->readingLayout;
+     res->fontSize = src->fontSize;
+     res->lineSpacing = src->lineSpacing;
+     res->layoutDx = src->layoutDx;
 diff --git a/src/shared/DisplayModel.cpp b/src/shared/DisplayModel.cpp
-index 0edac14..44f8628 100644
+index 0edac14..c4971ef 100644
 --- a/src/shared/DisplayModel.cpp
 +++ b/src/shared/DisplayModel.cpp
-@@ -3245,7 +3245,7 @@ void DisplayModel::ChangeStartPage(int newStartPage) {
+@@ -1054,6 +1054,9 @@ static void ShowChapterLayoutProgress(ChapterLayoutProgressMsg* msg) {
+     if (!msg->dm || !IsDisplayModelValid(msg->dm)) {
+         return;
+     }
++    if (msg->dm->GetEngine() && msg->dm->GetEngine()->PublishChapterHeadings() && msg->dm->cb) {
++        msg->dm->cb->TocChanged(msg->dm);
++    }
+     // publish even in release builds: this is what updates the page total
+     if (msg->finished) {
+         EngineBase* engine = msg->dm->GetEngine();
+@@ -1082,7 +1085,7 @@ static void OnChapterLayoutProgress(DisplayModel* dm, ChapterLayoutProgress* p)
+     }
+     // per-chapter tips are debug-only; the finished message publishes the
+     // page total in every build
+-    if (!p->finished && !gIsDebugBuild) {
++    if (!p->finished && !p->headings && !gIsDebugBuild) {
+         return;
+     }
+     auto* msg = new ChapterLayoutProgressMsg();
+@@ -1189,6 +1192,7 @@ void DisplayModel::GetDisplayState(FileState* fs) {
+         fs->scrollPos = PointF((float)ss.x, (float)ss.y);
+     }
+     fs->rotation = rotation;
++    fs->archiveReading = (int)GetEngine()->archiveReading;
+     fs->displayR2L = displayR2L;
+     fs->uniformPageWidth = uniformPageWidth;
+     fs->trimEmptyMargins = trimEmptyMargins;
+@@ -1414,6 +1418,15 @@ int DisplayModel::FirstPageInRow(int pageNo) const {
+     if (StepsOnePage()) {
+         return pageNo;
+     }
++    // Count spreads from the first page of each text, not from a changing
++    // number of placeholder pages in the preceding, as yet unread texts.
++    if (engine && engine->archiveReading == ArchiveReading::Text && GetDisplayMode() == DisplayMode::Facing &&
++        GetLayoutColumns() == 2 && !UsesAutomaticColumns() && pagesInfo) {
++        Location loc = pagesInfo[pageNo - 1].loc;
++        if (loc.IsValid()) {
++            return pageNo - (loc.page - 1) % 2;
++        }
++    }
+     if (HasPageRows() && (UsesAutomaticColumns() || ShouldTreatLandscapeAsSpread())) {
+         return rowFirst[pageNo - 1];
+     }
+@@ -1436,6 +1449,11 @@ int DisplayModel::LastPageInRow(int pageNo) const {
+         Vec<u8> noSpreads;
+         return PageRowAt(pageNo, n, columns, book, spreads ? spreadFlags : noSpreads).lastPage;
+     }
++    if (engine && engine->archiveReading == ArchiveReading::Text && GetDisplayMode() == DisplayMode::Facing &&
++        columns == 2 && !UsesAutomaticColumns() && pagesInfo) {
++        int first = FirstPageInRow(pageNo);
++        return first < n && pagesInfo[first - 1].loc.chapter == pagesInfo[first].loc.chapter ? first + 1 : first;
++    }
+     return spreads ? rowLast[pageNo - 1] : LastPageInARowNo(pageNo, columns, book, n);
+ }
+ 
+@@ -3245,7 +3263,7 @@ void DisplayModel::ChangeStartPage(int newStartPage) {
     coordinates of a current view into that large sheet, calculate which
     parts of each page is visible on the screen.
     Needs to be recalucated after scrolling the view. */
@@ -1988,7 +3196,7 @@ index 0edac14..44f8628 100644
      ReportIf(!pagesInfo);
      if (!pagesInfo) {
          return;
-@@ -3261,6 +3261,12 @@ void DisplayModel::RecalcVisibleParts() const {
+@@ -3261,6 +3279,12 @@ void DisplayModel::RecalcVisibleParts() const {
          Rect visiblePart = pageRect.Intersect(viewPort);
          pageInfo->visibleRatio = 0;
          if (!visiblePart.IsEmpty() && !pageRect.IsEmpty()) {
@@ -2001,7 +3209,7 @@ index 0edac14..44f8628 100644
              pageInfo->visibleRatio =
                  1.0f * (float)visiblePart.dx * (float)visiblePart.dy / ((float)pageRect.dx * (float)pageRect.dy);
          }
-@@ -3482,11 +3488,13 @@ bool DisplayModel::IsOverText(Point pt) {
+@@ -3482,11 +3506,13 @@ bool DisplayModel::IsOverText(Point pt) {
      return textSelection->IsOverGlyph(pageNo, pos.x, pos.y);
  }
  
@@ -2019,7 +3227,7 @@ index 0edac14..44f8628 100644
          PageInfo* pageInfo = GetPageInfo(pageNo);
          if (pageInfo->visibleRatio > 0.0) {
              ReportIf(!pagesInfo[pageNo - 1].isShown);
-@@ -3509,11 +3517,10 @@ void DisplayModel::RenderVisibleParts() {
+@@ -3509,11 +3535,10 @@ void DisplayModel::RenderVisibleParts() {
          cb->RequestRendering(this, pageNo);
      }
  
@@ -2033,7 +3241,7 @@ index 0edac14..44f8628 100644
          static_assert(kMaxPredictiveRequests >= 2 * kMaxPageColumns);
          int pred[kMaxPredictiveRequests];
          int nPred = 0;
-@@ -3529,6 +3536,7 @@ void DisplayModel::RenderVisibleParts() {
+@@ -3529,6 +3554,7 @@ void DisplayModel::RenderVisibleParts() {
                  pred[nPred++] = p;
              }
          }
@@ -2041,7 +3249,7 @@ index 0edac14..44f8628 100644
          if (first > 1) {
              int prevFirst = step ? first - 1 : FirstPageInRow(first - 1);
              for (int p = first - 1; p >= prevFirst; p--) {
-@@ -3536,7 +3544,12 @@ void DisplayModel::RenderVisibleParts() {
+@@ -3536,7 +3562,12 @@ void DisplayModel::RenderVisibleParts() {
              }
          }
          if (nPred > 0) {
@@ -2055,7 +3263,7 @@ index 0edac14..44f8628 100644
          }
      }
  
-@@ -4273,11 +4286,14 @@ void DisplayModel::ScrollXBy(int dx) {
+@@ -4273,11 +4304,14 @@ void DisplayModel::ScrollXBy(int dx) {
      }
  }
  
@@ -2075,7 +3283,7 @@ index 0edac14..44f8628 100644
      dm->cb->UpdateScrollbars(dm, dm->canvasSize);
      int pageNo = dm->CurrentPageNo();
      if (pageNo != prevPageNo) {
-@@ -4288,8 +4304,9 @@ static void FinishYScroll(DisplayModel* dm, int prevPageNo) {
+@@ -4288,8 +4322,9 @@ static void FinishYScroll(DisplayModel* dm, int prevPageNo) {
  
  void DisplayModel::ScrollYTo(int yOff) {
      int currPageNo = CurrentPageNo();
@@ -2086,7 +3294,7 @@ index 0edac14..44f8628 100644
  }
  
  /* Scroll the doc in y-axis by 'dy'. If 'changePage' is TRUE, automatically
-@@ -4335,7 +4352,7 @@ void DisplayModel::ScrollYBy(int dy, bool changePage) {
+@@ -4335,7 +4370,7 @@ void DisplayModel::ScrollYBy(int dy, bool changePage) {
  
      currPageNo = CurrentPageNo();
      viewPort.y = newYOff;
@@ -2128,8 +3336,280 @@ index 9693ae1..171a9e6 100644
      void AddNavPoint(bool rememberZoom = false);
      RectF GetContentBox(int pageNo, float pad = 0) const;
      void CalcZoomReal(float zoomVirtual);
+diff --git a/src/shared/EbookFormatter.cpp b/src/shared/EbookFormatter.cpp
+index 9110635..4be1301 100644
+--- a/src/shared/EbookFormatter.cpp
++++ b/src/shared/EbookFormatter.cpp
+@@ -96,9 +96,16 @@ void MobiFormatter::HandleTagImg(HtmlToken* t) {
+ void MobiFormatter::HandleHtmlTag(HtmlToken* t) {
+     ReportIf(!t->IsTag());
+ 
++    if (latinFont && t->tag == Tag_Font) {
++        return;
++    }
+     if (Tag_P == t->tag || Tag_Blockquote == t->tag) {
+         HtmlFormatter::HandleHtmlTag(t);
+-        HandleSpacing_Mobi(t);
++        if (len(latinFont) == 0) {
++            HandleSpacing_Mobi(t);
++        } else if (t->IsStartTag() && t->tag == Tag_P) {
++            EmitParagraph(2.f * defaultFontSize * 96.f / 72.f);
++        }
+     } else if (Tag_Mbp_Pagebreak == t->tag) {
+         ForceNewPage();
+     } else if (Tag_A == t->tag) {
+diff --git a/src/shared/EngineAll.h b/src/shared/EngineAll.h
+index fa83ee7..c3c8b44 100644
+--- a/src/shared/EngineAll.h
++++ b/src/shared/EngineAll.h
+@@ -2,6 +2,7 @@
+    License: GPLv3 */
+ 
+ enum class FileType : u8;
++bool UsesShuLayout(FileType kind, int layout);
+ struct Annotation;
+ enum class AnnotationType;
+ struct PasswordUI;
+@@ -40,6 +41,8 @@ struct WebDocStyle {
+     float lineSpacing = 0;
+     int maxContentWidth = 0;
+     bool preserveLineBreaks = false;
++    int readingPaper = 0;
++    Str latinFontName{};
+ };
+ void SetWebDocStyles(WebDocStyle markdown, WebDocStyle html);
+ WebDocStyle GetWebDocStyle(FileType kind);
+@@ -94,6 +97,8 @@ EngineBase* CreateEngineImageFromData(Str data);
+ bool IsEngineImageDirSupportedFile(Str fileName, bool sniff = false);
+ EngineBase* CreateEngineImageDirFromFile(Str fileName);
+ 
++struct Archive;
++EngineBase* TryOpenTextArchive(Archive*& archive, Str path, PasswordUI* ui, ArchiveReading& reading);
+ bool IsEngineCbxSupportedFileType(FileType kind);
+ EngineBase* CreateEngineCbxFromFile(Str path, PasswordUI* pwdUI = nullptr, FileType hintType = FileType::Unknown,
+                                     Str realPath = {});
+diff --git a/src/shared/EngineBase.cpp b/src/shared/EngineBase.cpp
+index d187591..f26d56a 100644
+--- a/src/shared/EngineBase.cpp
++++ b/src/shared/EngineBase.cpp
+@@ -1137,11 +1137,12 @@ void EngineBase::FlushPageCount() {
+     SetPageCountFromChapters();
+ }
+ 
+-void EngineBase::ReportLayoutProgress(int done, int total, bool finished) {
++void EngineBase::ReportLayoutProgress(int done, int total, bool finished, bool headings) {
+     if (!onChapterLayoutProgress.IsValid()) {
+         return;
+     }
+     ChapterLayoutProgress prog;
++    prog.headings = headings;
+     prog.done = done;
+     prog.total = total;
+     prog.finished = finished;
+@@ -1161,6 +1162,7 @@ static void ChapterLayoutThread(ChapterLayoutJob* job) {
+     };
+ 
+     int total = engine->ChapterCount();
++    engine->PrepareChapterSources(id);
+     {
+         ChapterLayoutQuiet quiet;
+         for (int c = 1; c <= total; c++) {
+diff --git a/src/shared/EngineBase.h b/src/shared/EngineBase.h
+index 4287862..e0cbb49 100644
+--- a/src/shared/EngineBase.h
++++ b/src/shared/EngineBase.h
+@@ -471,6 +471,7 @@ struct RenderPageArgs {
+ 
+ // reported from the background chapter-layout thread after each chapter
+ struct ChapterLayoutProgress {
++    bool headings = false;
+     int done = 0;
+     int total = 0;
+     bool finished = false;
+@@ -482,8 +483,16 @@ enum class TransformDir {
+ };
+ PointF TransformPagePoint(PointF pt, SizeF page, float zoom, int rotation, TransformDir dir);
+ 
++enum class ArchiveReading {
++    Auto,
++    Text,
++    Images,
++    Cancel
++};
++
+ class EngineBase {
+   public:
++    ArchiveReading archiveReading = ArchiveReading::Auto;
+     Kind kind = nullptr;
+ 
+     Arena* arena = nullptr;
+@@ -499,6 +508,7 @@ class EngineBase {
+     // as opposed to one with fixed pages. the ebook settings only apply to
+     // these, so the UI uses it to decide what to offer (#4600)
+     bool isReflowable = false;
++    bool hasMobiText = false;
+     bool allowsPrinting = true;
+     bool allowsCopyingText = true;
+     bool isPasswordProtected = false;
+@@ -549,7 +559,7 @@ class EngineBase {
+     void StartBackgroundChapterLayout();
+     void CancelBackgroundChapterLayout();
+     bool LayoutJobCurrent(int id);
+-    void ReportLayoutProgress(int done, int total, bool finished);
++    void ReportLayoutProgress(int done, int total, bool finished, bool headings = false);
+     void FlushPageCount();
+     // lay out any chapter the background thread only warmed, then notify once
+     void PublishWarmedChapters();
+@@ -559,6 +569,8 @@ class EngineBase {
+ 
+     virtual int LayOutChapter(int chapter);
+     virtual void WarmChapter(int chapter);
++    virtual void PrepareChapterSources(int) {}
++    virtual bool PublishChapterHeadings() { return false; }
+     virtual TempStr MakeBookmarkTemp(Location loc);
+     virtual Location LookupBookmark(Str s);
+     virtual Location ResolveDest(IPageDestination* dest);
+@@ -726,6 +738,9 @@ class EnginePdfProxy : public EngineBase {
+ extern Func1<EngineBase*> gOnEngineDestroyed;
+ 
+ struct PasswordUI {
++    virtual bool CanLoadArchiveInBackground() { return false; }
++    virtual void ArchiveTextTooLarge() {}
++    virtual ArchiveReading ChooseArchiveReading(Str) { return ArchiveReading::Images; }
+     virtual Str GetPassword(Str path, u8* fileDigest, u8 decryptionKeyOut[32], bool* saveKey) = 0;
+     // whether caj2pdf may be downloaded; a load nobody is watching can't ask
+     virtual bool ConfirmCaj2pdfDownload() { return false; }
+diff --git a/src/shared/EngineCreate.cpp b/src/shared/EngineCreate.cpp
+index 99332a1..ac1ccf5 100644
+--- a/src/shared/EngineCreate.cpp
++++ b/src/shared/EngineCreate.cpp
+@@ -393,7 +393,10 @@ static EngineBase* CreateEngineForKind(FileType kind, FileType contentHintKind,
+         // are read once into memory; larger ones are copied to a local
+         // cache. FilePath() still reports the user's original path so file
+         // history / bookmarks are unchanged.
+-        engine = MaybeCreateCbxFromMemory(path);
++        // General archives need the original path for text layout and mixed-content choices.
++        if (kind != FileType::Zip && kind != FileType::Rar && kind != FileType::SevenZ && kind != FileType::Tar) {
++            engine = MaybeCreateCbxFromMemory(path);
++        }
+         if (engine) {
+             return engine;
+         }
+diff --git a/src/shared/EngineEbook.cpp b/src/shared/EngineEbook.cpp
+index e98f1df..0d05480 100644
+--- a/src/shared/EngineEbook.cpp
++++ b/src/shared/EngineEbook.cpp
+@@ -40,6 +40,10 @@
+ #endif
+ 
+ #include "EngineAll.h"
++#include "Settings.h"
++#include "MarkdownToc.h"
++
++extern FileEBookUI* GetFileEBookUI(Str filePath);
+ 
+ #if OS_WIN
+ using Gdiplus::ARGB;
+@@ -173,6 +177,8 @@ class EngineEbook : public EngineBase {
+     Vec<DrawInstr*> baseAnchors;
+     // needed so that memory allocated by ResolveHtmlEntities isn't leaked
+     Arena* a = nullptr;
++    Color paperColor = kColWhite;
++    Color textColor = kColBlack;
+     // protects pages / HtmlPage data shared by rendering, text extraction and
+     // link lookup. Recursive: GetHtmlPage2() may lay out a chapter (which
+     // itself takes this lock) while a caller already holds it (RenderPage,
+@@ -527,8 +533,9 @@ Pixmap* EngineEbook::RenderPage(RenderPageArgs& args) {
+     Graphics g(hDC);
+     InitGraphicsMode(&g);
+ 
+-    Gdiplus::Color white(0xFF, 0xFF, 0xFF);
+-    SolidBrush tmpBrush(white);
++    Gdiplus::Color paper;
++    paper.SetFromCOLORREF(paperColor);
++    SolidBrush tmpBrush(paper);
+     Gdiplus::Rect screenR(ToGdipRect(screen));
+     screenR.Inflate(1, 1);
+     g.FillRectangle(&tmpBrush, screenR);
+@@ -541,7 +548,7 @@ Pixmap* EngineEbook::RenderPage(RenderPageArgs& args) {
+     ScopedRecursiveMutex scope(&pagesAccess);
+ 
+     PlatformTextRender* textDraw = CreateGdiplusTextRender(&g);
+-    DrawHtmlPage(&g, textDraw, GetHtmlPage(loc), pageBorder, pageBorder, false, kColBlack,
++    DrawHtmlPage(&g, textDraw, GetHtmlPage(loc), pageBorder, pageBorder, false, textColor,
+                  cookie ? &cookie->abort : nullptr, imageCache);
+     delete textDraw;
+     DeleteDC(hDC);
+@@ -1253,6 +1260,17 @@ class EngineMobi : public EngineEbook {
+ 
+   protected:
+     MobiDoc* doc = nullptr;
++    WebDocStyle readingStyle{};
++    void InitMobiArgs(HtmlFormatterArgs& args, Str html) {
++        InitFormatterArgs(args, html, GetDefaultFontName());
++        if (readingStyle.fontSize > 0) {
++            args.SetFontName(ToWStrTemp(readingStyle.fontName));
++            args.latinFont = readingStyle.latinFontName;
++            args.fontSize = readingStyle.fontSize;
++            args.lineHeight = readingStyle.lineSpacing;
++            args.overrideFontName = true;
++        }
++    }
+ 
+     // byte offsets into doc's html where each chapter starts (chapter 1 is
+     // always 0); fewer than 2 entries means the book stays single-chapter
+@@ -1330,6 +1348,31 @@ bool EngineMobi::FinishLoading() {
+         pageBorder = 0;
+     }
+ 
++    hasMobiText = imgSize.IsEmpty();
++    if (hasMobiText) {
++        // Snapshot settings while the load thread owns them. Chapters may be
++        // formatted much later on a different thread.
++        auto* book = GetFileEBookUI(FilePath());
++        bool shu = UsesShuLayout(FileType::Mobi, book ? book->readingLayout : 0);
++        int paper = book ? book->readingPaper : 0;
++        if (shu || paper) {
++            auto colors = ReadingPalette(true, paper);
++            paperColor = colors.bg;
++            textColor = colors.fg;
++        }
++        if (shu) {
++            auto style = GetWebDocStyle(FileType::Markdown);
++            Str han = book && book->fontName ? book->fontName : style.fontName;
++            Str latin = book && book->latinFontName ? book->latinFontName : style.latinFontName;
++            readingStyle.fontName = str::Dup(a, han ? han : StrL("SimSun"));
++            readingStyle.latinFontName = str::Dup(a, latin ? latin : StrL("Georgia"));
++            float size = book && book->fontSize > 0 ? book->fontSize : style.fontSize;
++            float leading = book && book->lineSpacing > 0 ? book->lineSpacing : style.lineSpacing;
++            readingStyle.fontSize = size > 6 && size < 256 ? size : 13.5f;
++            readingStyle.lineSpacing = leading > 0 && leading < 10 ? leading : 1.88f;
++            pageRect = RectF(0, 0, 420.f * fileDPI / 72, 595.f * fileDPI / 72);
++        }
++    }
+     Str html = doc->GetHtmlData();
+     FindMobiChapterStarts(html, chapterStart);
+ 
+@@ -1337,7 +1380,7 @@ bool EngineMobi::FinishLoading() {
+         VecReset(chapterStart);
+ 
+         HtmlFormatterArgs args;
+-        InitFormatterArgs(args, html, GetDefaultFontName());
++        InitMobiArgs(args, html);
+ 
+         VecResize(chapterPages, 1);
+         chapterPages[0] = MobiFormatter(&args, doc).FormatAllPages();
+@@ -1381,7 +1424,7 @@ int EngineMobi::LayOutChapter(int chapter) {
+     int end = (chapter < len(chapterStart)) ? chapterStart[chapter] : len(html);
+ 
+     HtmlFormatterArgs args;
+-    InitFormatterArgs(args, Str(html.s + start, end - start), GetDefaultFontName());
++    InitMobiArgs(args, Str(html.s + start, end - start));
+ 
+     // only chapter 1 may show the book's cover image
+     MobiCoverImage coverImage = chapter == 1 ? MobiCoverImage::Show : MobiCoverImage::Skip;
 diff --git a/src/shared/EngineImages.cpp b/src/shared/EngineImages.cpp
-index 5e70d00..be6e79c 100644
+index 5e70d00..5762ea2 100644
 --- a/src/shared/EngineImages.cpp
 +++ b/src/shared/EngineImages.cpp
 @@ -2078,6 +2078,9 @@ static bool LoadImageDir(EngineImageDir* e, Str dir) {
@@ -2235,6 +3715,15 @@ index 5e70d00..be6e79c 100644
      }
      return ok;
  }
+@@ -2386,7 +2391,7 @@ class EngineCbx : public EngineImages {
+     // (file history, bookmarks, etc.) see the user's original file.
+     static EngineBase* CreateFromFile(Str path, Str password = {}, Archive::Format* formatOut = nullptr,
+                                       bool* isEncryptedOut = nullptr, FileType hintType = FileType::Unknown,
+-                                      Str realPath = {});
++                                      Str realPath = {}, PasswordUI* ui = nullptr, bool detectText = false);
+     static EngineBase* CreateFromData(Str data);
+ 
+     // tocTree comes from ComicInfo.xml, not synthesized from file / folder names
 @@ -2531,19 +2536,19 @@ static void TocAppendChild(CbxTocFolder& parent, TocItem* child) {
  // shared by every file (e.g. all images in "images/") is stripped so a
  // single-folder comic stays a flat list. Remaining chapter folders become
@@ -2343,11 +3832,71 @@ index 5e70d00..be6e79c 100644
          if (folderRoot) {
              tocTree = AllocTocTree(arena, folderRoot);
          } else {
+@@ -3004,7 +3042,7 @@ RectF EngineCbx::LoadMediabox(int pageNo) {
+ }
+ 
+ EngineBase* EngineCbx::CreateFromFile(Str path, Str password, Archive::Format* formatOut, bool* isEncryptedOut,
+-                                      FileType hintType, Str realPath) {
++                                      FileType hintType, Str realPath, PasswordUI* ui, bool detectText) {
+     auto timeStart = TimeGet();
+     Archive* archive = new Archive();
+     archive->password = str::Dup(password);
+@@ -3032,7 +3070,19 @@ EngineBase* EngineCbx::CreateFromFile(Str path, Str password, Archive::Format* f
+     }
+     logf("EngineCbx::CreateFromFile(): opening archive took %.2f\n", TimeSinceInMs(timeStart));
+ 
++    ArchiveReading reading = ArchiveReading::Auto;
++    if (detectText && (!archive->isEncrypted || password)) {
++        EngineBase* book = TryOpenTextArchive(archive, path, ui, reading);
++        if (reading == ArchiveReading::Text || reading == ArchiveReading::Cancel) {
++            if (reading == ArchiveReading::Cancel && isEncryptedOut) {
++                *isEncryptedOut = false;
++            }
++            delete archive;
++            return book;
++        }
++    }
+     auto* engine = new EngineCbx(archive);
++    engine->archiveReading = reading;
+     if (realPath) {
+         engine->physicalPath = str::Dup(realPath);
+     }
+@@ -3071,7 +3121,7 @@ bool IsEngineCbxSupportedFileType(FileType kind) {
+ EngineBase* CreateEngineCbxFromFile(Str path, PasswordUI* pwdUI, FileType hintType, Str realPath) {
+     Archive::Format fmt = Archive::Format::Unknown;
+     bool isEncrypted = false;
+-    EngineBase* engine = EngineCbx::CreateFromFile(path, {}, &fmt, &isEncrypted, hintType, realPath);
++    EngineBase* engine = EngineCbx::CreateFromFile(path, {}, &fmt, &isEncrypted, hintType, realPath, pwdUI, true);
+     if (engine || !pwdUI) {
+         return engine;
+     }
+@@ -3091,9 +3141,9 @@ EngineBase* CreateEngineCbxFromFile(Str path, PasswordUI* pwdUI, FileType hintTy
+         if (len(pwd) == 0) {
+             return {}; // user cancelled
+         }
+-        engine = EngineCbx::CreateFromFile(path, pwd, nullptr, nullptr, hintType, realPath);
++        engine = EngineCbx::CreateFromFile(path, pwd, nullptr, &isEncrypted, hintType, realPath, pwdUI, true);
+         str::Free(pwd);
+-        if (engine) {
++        if (engine || !isEncrypted) {
+             return engine;
+         }
+     }
 diff --git a/src/shared/EngineMupdf.cpp b/src/shared/EngineMupdf.cpp
-index e5d3982..35fdf9c 100644
+index e5d3982..d24d0fc 100644
 --- a/src/shared/EngineMupdf.cpp
 +++ b/src/shared/EngineMupdf.cpp
-@@ -245,6 +245,22 @@ EngineMupdf* AsEngineMupdf(EngineBase* engine) {
+@@ -62,6 +62,9 @@ static WebDocStyle gHtmlStyle;
+ static void UpdateWebDocStyle(WebDocStyle& current, WebDocStyle style) {
+     Str name = EbookFontNameFromSetting(style.fontName);
+     style.fontName = str::Eq(name, current.fontName) ? current.fontName : str::Dup(GetPermArena(), name);
++    Str latin = EbookFontNameFromSetting(style.latinFontName);
++    style.latinFontName =
++        str::Eq(latin, current.latinFontName) ? current.latinFontName : str::Dup(GetPermArena(), latin);
+     style.fontSize = style.fontSize > 0 && style.fontSize < 256 ? style.fontSize : 0;
+     style.lineSpacing = style.lineSpacing >= 0.5f && style.lineSpacing <= 5.f ? style.lineSpacing : 0;
+     current = style;
+@@ -245,6 +248,22 @@ EngineMupdf* AsEngineMupdf(EngineBase* engine) {
      return (EngineMupdf*)engine;
  }
  
@@ -2370,7 +3919,931 @@ index e5d3982..35fdf9c 100644
  bool EngineMupdfHeadingTocPending(EngineBase* engine) {
      EngineMupdf* e = AsEngineMupdf(engine);
      return e && e->HeadingTocPending();
-@@ -8166,7 +8182,10 @@ static FzPageInfo* GetFzPageInfoLocked(const PageRenderScope& scope, Location lo
+@@ -4448,7 +4467,7 @@ static void ReleaseAllPerThreadContexts(EngineMupdf* engine) {
+     }
+ }
+ 
+-EngineMupdf::EngineMupdf() {
++EngineMupdf::EngineMupdf(size_t storeBytes) {
+     InitializeEngineMupdf();
+     kind = kindEngineMupdf;
+     defaultExt = str::Dup(StrL(".pdf"));
+@@ -4457,7 +4476,7 @@ EngineMupdf::EngineMupdf() {
+     fz_locks_ctx.user = this;
+     fz_locks_ctx.lock = fz_lock_context_cs;
+     fz_locks_ctx.unlock = fz_unlock_context_cs;
+-    _ctx = fz_new_context(nullptr, &fz_locks_ctx, FZ_STORE_DEFAULT);
++    _ctx = fz_new_context(nullptr, &fz_locks_ctx, storeBytes);
+     if (!_ctx) {
+         // can happen when out of memory. Load() will fail
+         log(StrL("EngineMupdf: fz_new_context() failed\n"));
+@@ -4526,6 +4545,36 @@ static void FreePageInfo(fz_context* ctx, FzPageInfo* pi) {
+     pi->elementsNeedRebuilding = true;
+ }
+ 
++struct IndexedText {
++    Str html;
++    StrVec headings;
++    ~IndexedText() { str::Free(html); }
++};
++
++// Shared by a document and its print/search clones. Each published book is
++// immutable. Never hold the cache lock during I/O, decoding or layout.
++struct ArchiveTexts {
++    AtomicRefCount refs = 0;
++    Archive* source = nullptr;
++    Mutex lock;
++    Vec<int> files;
++    Vec<int> books;
++    Vec<IndexedText*> cache;
++
++    ~ArchiveTexts() {
++        for (auto* item : cache) {
++            delete item;
++        }
++        delete source;
++    }
++
++    IndexedText* Get(int book) {
++        ScopedMutex guard(&lock);
++        return cache[book];
++    }
++    IndexedText* Load(int book, Str bytes = {});
++};
++
+ EngineMupdf::~EngineMupdf() {
+     FreeProps(epubSidecarProps);
+     str::Free(layerStatesAtLoad);
+@@ -4562,6 +4611,10 @@ EngineMupdf::~EngineMupdf() {
+ 
+     fz_drop_document(ctx, _doc);
+     fz_drop_buffer(ctx, fileBytes);
++    str::Free(archiveHtml);
++    if (archiveTexts && AtomicRefCountDec(&archiveTexts->refs) == 0) {
++        delete archiveTexts;
++    }
+     // Drop per-thread clones only after the document (and any JS tied to _ctx) is gone.
+     ReleaseAllPerThreadContexts(this);
+     if (ctx) {
+@@ -4727,6 +4780,100 @@ static EngineMupdf* CloneUnsavedPdf(EngineMupdf* e) {
+ 
+ static Str ReadPdfStreamData(EngineMupdf* e);
+ 
++// Present the indexed texts to MuPDF as independent EPUB spine entries.
++// Generated numeric paths keep user filenames out of XML attributes and URIs.
++struct TextSpine {
++    fz_archive base;
++    EngineMupdf* engine;
++};
++
++// The engine keeps the indexed source alive until after fz_drop_document.
++// Only the requested item needs a writable MuPDF parsing buffer.
++static Str TextSpineEntry(fz_archive* dir, const char* key, bool probe = false) {
++    auto* e = ((TextSpine*)dir)->engine;
++    if (strcmp(key, "META-INF/container.xml") == 0) {
++        return StrL(
++            R"(<container><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>)");
++    }
++    int n = len(e->archiveNames);
++    int i = 0;
++    if (strcmp(key, "book.opf") == 0) {
++        i = n;
++    } else if (strcmp(key, "toc.ncx") == 0) {
++        i = n + 1;
++    } else {
++        char* end = nullptr;
++        long id = strtol(key, &end, 10);
++        if (end == key || id < 0 || id >= n || strcmp(end, ".xhtml") != 0) {
++            return {};
++        }
++        i = (int)id;
++        if (e->archiveTexts) {
++            if (probe) {
++                return StrL("present");
++            }
++            auto* item = e->archiveTexts->Load(i);
++            return item ? item->html : StrL("<html><body>无法读取此篇，请检查压缩包。</body></html>");
++        }
++    }
++    int start = i ? e->archiveEnds[i - 1] : 0;
++    return Str(e->archiveHtml.s + start, e->archiveEnds[i] - start);
++}
++
++static fz_archive* NewTextSpine(fz_context* ctx, EngineMupdf* engine) {
++    auto* spine = fz_new_derived_archive(ctx, nullptr, TextSpine);
++    spine->engine = engine;
++    auto* dir = &spine->base;
++    dir->format = "text";
++    dir->has_entry = [](fz_context*, fz_archive* a, const char* key) -> int {
++        return len(TextSpineEntry(a, key, true)) > 0;
++    };
++    dir->read_entry = [](fz_context* ctx, fz_archive* a, const char* key) -> fz_buffer* {
++        Str s = TextSpineEntry(a, key);
++        return s ? fz_new_buffer_from_copied_data(ctx, (const u8*)s.s, len(s)) : nullptr;
++    };
++    dir->open_entry = [](fz_context* ctx, fz_archive* a, const char* key) -> fz_stream* {
++        Str s = TextSpineEntry(a, key);
++        return s ? fz_open_memory(ctx, (const u8*)s.s, len(s)) : nullptr;
++    };
++    return dir;
++}
++
++static EngineMupdf* OpenArchiveHtml(Str path, Str html, const StrVec& names, const Vec<int>& ends,
++                                    ArchiveTexts* texts) {
++    // Keep a bounded cache of recent books, independent of the collection size.
++    auto* engine = new EngineMupdf(len(ends) ? 64 << 20 : FZ_STORE_DEFAULT);
++    engine->SetFilePath(path);
++    engine->archiveHtml = html;
++    engine->archiveNames = names;
++    engine->archiveEnds = ends;
++    engine->archiveTexts = texts;
++    if (texts) {
++        AtomicRefCountAdd(&texts->refs);
++    }
++    engine->archiveReading = ArchiveReading::Text;
++    str::ReplaceWithCopy(&engine->defaultExt, path::GetExtTemp(path));
++    // The engine owns this immutable HTML for cloning and outlives the document stream.
++    auto* ctx = engine->Ctx();
++    fz_stream* stm = nullptr;
++    bool spine = len(ends) > 0;
++    if (ctx && html && !spine) {
++        fz_var(stm);
++        fz_try(ctx) {
++            stm = fz_open_memory(ctx, (const u8*)html.s, len(html));
++        }
++        fz_catch(ctx) {
++            fz_report_error(ctx);
++        }
++    }
++    if (!ctx || !len(html) || !engine->LoadFromStream(stm, spine ? StrL("book.epub") : StrL("book.html")) ||
++        !engine->FinishLoading()) {
++        SafeEngineRelease(&engine);
++        return nullptr;
++    }
++    return engine;
++}
++
+ EngineBase* EngineMupdf::Clone() {
+     // use this document's encryption key (if any) to load the clone
+     u8 cryptKey[32]{};
+@@ -4749,8 +4896,10 @@ EngineBase* EngineMupdf::Clone() {
+ 
+     // prefer re-loading from the file: it streams large documents on demand
+     // rather than copying them, and is the cheapest path when the file is present.
+-    EngineMupdf* clone = CloneUnsavedPdf(this);
+-    if (!clone && FilePath() && !isOfficePreview) {
++    EngineMupdf* clone =
++        archiveHtml ? OpenArchiveHtml(FilePath(), str::Dup(archiveHtml), archiveNames, archiveEnds, archiveTexts)
++                    : CloneUnsavedPdf(this);
++    if (!clone && FilePath() && !isOfficePreview && !archiveHtml.s) {
+         clone = new EngineMupdf();
+         if (!clone->Load(FilePath(), pwdUI, GuessFileTypeFromName(defaultExt, true))) {
+             delete clone;
+@@ -5004,50 +5153,41 @@ static void FindTxtChapterLines(const StrVec& lines, Vec<int>& out) {
+     }
+ }
+ 
+-static Str TxtFileToHTML(Str path) {
+-    Str fd = file::ReadFileWithArena(path, GetTempArena());
+-    if (len(fd) == 0) {
+-        return {};
+-    }
++static TempStr EscapeTxtTemp(Str data) {
++    data = str::ReplaceTemp(data, StrL("&"), StrL("&amp;"));
++    data = str::ReplaceTemp(data, StrL(">"), StrL("&gt;"));
++    return str::ReplaceTemp(data, StrL("<"), StrL("&lt;"));
++}
++
++static void StartTxtHtml(str::Builder& d) {
++    // Layout and color come from user CSS, including on theme changes.
++    d.Append(StrL(R"(<html lang="zh-CN"><head><meta charset="utf-8"/></head><body><div class="rule"></div>)"));
++}
+ 
++static bool AppendTxt(str::Builder& d, Str fd, str::Builder* nav = nullptr, int book = 0, StrVec* headings = nullptr) {
++    if (!len(fd)) {
++        return false;
++    }
+     AtomicIntInc(&gAllowAllocFailure);
+     AutoCall decAllowAlloc(AtomicIntDec, &gAllowAllocFailure);
+-
+-    // the page is UTF-8 HTML; a UTF-16 BOM wouldn't be at the start for mupdf to see
+-    TempStr data = DecodeTextToUtf8Temp(fd);
+-    if (len(data) == 0) {
+-        return {};
++    // A NUL in one member would end the whole HTML document. Filter after
++    // decoding so the zero bytes of UTF-16 code units remain intact.
++    TempStr decoded = DecodeTextToUtf8Temp(fd);
++    int kept = 0;
++    for (int i = 0; i < len(decoded); i++) {
++        if (decoded.s[i]) {
++            decoded.s[kept++] = decoded.s[i];
++        }
+     }
+-    data = str::ReplaceTemp(data, StrL("&"), StrL("&amp;"));
+-    if (len(data) == 0) {
+-        return {};
++    if (kept < len(decoded)) {
++        decoded.s[kept] = 0;
++        decoded.len = kept;
+     }
+-    data = str::ReplaceTemp(data, StrL(">"), StrL("&gt;"));
+-    if (len(data) == 0) {
+-        return {};
+-    }
+-    data = str::ReplaceTemp(data, StrL("<"), StrL("&lt;"));
+-    if (len(data) == 0) {
+-        return {};
++    TempStr data = EscapeTxtTemp(decoded);
++    if (!len(data) || !d.Append(StrL("<div>"))) {
++        return false;
+     }
+-
+-    str::Builder d;
+-    d.Append(StrL(R"(<html>
+-    <head>
+-<meta charset="utf-8">
+-<style>
+-    pre {
+-        white-space: pre-wrap;
+-    }
+-    h2 {
+-        font-size: 1.2em;
+-    }
+-</style>
+-    </head>
+-<body>
+-    <pre>)"));
+-
+-    // chapter headings become <h2>, which mupdf makes the table of contents
++    // MuPDF builds the outline from headings below the folder and file titles.
+     StrVec lines;
+     Split(&lines, data, StrL("\n"));
+     Vec<int> chapters;
+@@ -5062,9 +5202,30 @@ static Str TxtFileToHTML(Str path) {
+             if (next < len(chapters) && chapters[next] == i) {
+                 next++;
+                 str::TrimWsBoth(line);
+-                d.Append(StrL("</pre><h2>"));
+-                d.Append(line);
+-                d.Append(StrL("</h2><pre>"));
++                if (headings) {
++                    Str title = str::ReplaceTemp(line, StrL("&lt;"), StrL("<"));
++                    title = str::ReplaceTemp(title, StrL("&gt;"), StrL(">"));
++                    headings->Append(str::ReplaceTemp(title, StrL("&amp;"), StrL("&")));
++                } else if (
++                    nav &&
++                    !nav->Append(
++                        fmt(R"(<navPoint><navLabel><text>%s</text></navLabel><content src="%d.xhtml#c%d"/></navPoint>)",
++                            line, book, next))) {
++                    return false;
++                }
++                // This MuPDF layout ignores page-break-before on headings. Break
++                // after an empty block so the first chapter stays with the title.
++                // Offset the next heading slightly from the exact page boundary,
++                // where MuPDF also paints its borders on the preceding page.
++                if (!d.Append(StrL("</div>")) ||
++                    (next > 1 &&
++                     !d.Append(StrL(R"(<div class="chapter-break"></div><div class="chapter-gap"></div>)")))) {
++                    return false;
++                }
++                TempStr heading = nav || headings ? fmt(R"(<h2 id="c%d">)", next) : fmt("<h2>");
++                if (!d.Append(heading) || !d.Append(line) || !d.Append(StrL("</h2><div>"))) {
++                    return false;
++                }
+                 continue;
+             }
+             ok = ok && d.Append(line);
+@@ -5073,15 +5234,289 @@ static Str TxtFileToHTML(Str path) {
+             }
+         }
+     }
+-    if (!ok) {
++    return ok && d.Append(StrL("</div>"));
++}
++
++IndexedText* ArchiveTexts::Load(int book, Str bytes) {
++    if (auto* ready = Get(book)) {
++        return ready;
++    }
++    AutoArenaSavepoint scope;
++    auto* fi = source->fileInfos_[files[book]];
++    Str owned;
++    if (!len(bytes)) {
++        bool permanent = false;
++        owned = source->ReadEntry(fi, fi->fileSizeUncompressed, &permanent);
++        bytes = owned;
++    }
++    defer {
++        str::Free(owned);
++    };
++    if (!len(bytes)) {
++        return nullptr;
++    }
++    Str name = path::GetBaseNameTemp(fi->name);
++    Str title = EscapeTxtTemp(Str(name.s, name.len - 4));
++    str::Builder d;
++    StartTxtHtml(d);
++    AutoDelete item(new IndexedText());
++    if (!d.Append(StrL("<h1>")) || !d.Append(title) || !d.Append(StrL("</h1>")) ||
++        !AppendTxt(d, bytes, nullptr, book, &item->headings) || !d.Append(StrL("</body></html>"))) {
++        return nullptr;
++    }
++    item->html = d.TakeStr();
++    ScopedMutex guard(&lock);
++    if (!cache[book]) {
++        cache[book] = item.o;
++        item.o = nullptr;
++    }
++    return cache[book];
++}
++
++void EngineMupdf::PrepareChapterSources(int job) {
++    if (!archiveTexts) {
++        return;
++    }
++    struct Reader : Archive::Visitor {
++        EngineMupdf* engine;
++        ArchiveTexts* texts;
++        int job;
++        int read = 0;
++        bool Cancelled() override { return !engine->LayoutJobCurrent(job); }
++        bool Wanted(int id) override {
++            int book = texts->books[id];
++            return book >= 0 && !texts->Get(book);
++        }
++        void OnData(int id, Str bytes) override {
++            texts->Load(texts->books[id], bytes);
++            // Avoid rebuilding a large tree thousands of times for tiny files.
++            int batch = std::max(32, len(texts->files) / 12);
++            if (++read % batch == 0 && !Cancelled()) {
++                engine->ReportLayoutProgress(read, len(texts->files), false, true);
++            }
++        }
++    } reader;
++    reader.engine = this;
++    reader.texts = archiveTexts;
++    reader.job = job;
++    if (!reader.Cancelled()) {
++        ReportLayoutProgress(0, ChapterCount(), false, true);
++        archiveTexts->source->ReadSequential(reader);
++        if (!reader.Cancelled()) {
++            ReportLayoutProgress(reader.read, ChapterCount(), false, true);
++        }
++    }
++}
++
++static Str TxtFileToHTML(Str path) {
++    str::Builder d;
++    StartTxtHtml(d);
++    if (!AppendTxt(d, file::ReadFileWithArena(path, GetTempArena())) || !d.Append(StrL("</body></html>"))) {
+         return {};
+     }
+-    d.Append(StrL(R"(</pre>
+-</body>
+-</html>)"));
+     return d.TakeStr();
+ }
+ 
++static bool IsArchiveNote(Str name) {
++    return str::EqI(name, StrL("readme.txt")) || str::EqI(name, StrL("read me.txt")) ||
++           str::EqI(name, StrL("说明.txt")) || str::EqI(name, StrL("使用说明.txt")) ||
++           str::EqI(name, StrL("下载说明.txt")) || str::EqI(name, StrL("必读.txt"));
++}
++
++static constexpr bool ArchiveTextExceedsLimit(int size, i64 total) {
++    return size < 0 || size > 100 * 1024 * 1024 || total > 500 * 1024 * 1024;
++}
++
++static_assert(!ArchiveTextExceedsLimit(100 * 1024 * 1024, 500 * 1024 * 1024));
++static_assert(ArchiveTextExceedsLimit(100 * 1024 * 1024 + 1, 100 * 1024 * 1024 + 1));
++static_assert(ArchiveTextExceedsLimit(1, 500 * 1024 * 1024 + 1));
++
++// Compare one path component at a time. Folders precede loose files at
++// every level, and a folder stays contiguous even with similar prefixes.
++static bool ArchiveTextLess(Str a, Str b) {
++    for (;;) {
++        Str left, right;
++        bool dirA = str::CutChar(a, '/', &left, &a);
++        bool dirB = str::CutChar(b, '/', &right, &b);
++        if (dirA != dirB) {
++            return dirA;
++        }
++        int cmp = str::CmpNatural(left, right);
++        if (cmp != 0 || !dirA) {
++            return cmp < 0;
++        }
++    }
++}
++
++EngineBase* TryOpenTextArchive(Archive*& archive, Str path, PasswordUI* ui, ArchiveReading& reading) {
++    FileType type = GuessFileTypeFromName(path);
++    if (type != FileType::Zip && type != FileType::Rar && type != FileType::SevenZ && type != FileType::Tar) {
++        return nullptr;
++    }
++    Vec<Archive::FileInfo*> texts;
++    Vec<Archive::FileInfo*> notes;
++    int images = 0;
++    for (auto* entry : archive->GetFileInfos()) {
++        AutoArenaSavepoint scope;
++        Str name = entry->name;
++        while (str::TrimPrefix(name, StrL("./"))) {
++        }
++        if (entry->isDir || !len(name) || name.s[0] == '.' || str::Contains(name, StrL("/.")) ||
++            str::Contains(name, StrL("\\.")) || str::StartsWithI(name, StrL("__MACOSX/"))) {
++            continue;
++        }
++        if (str::EndsWithI(name, StrL(".txt"))) {
++            int size = entry->fileSizeUncompressed;
++            if (!size) {
++                continue;
++            }
++            auto& group = IsArchiveNote(path::GetBaseNameTemp(name)) ? notes : texts;
++            VecAppend(group, entry);
++        } else {
++            FileType kind = GuessFileTypeFromName(name, true);
++            if (IsEngineImageSupportedFileType(kind) || kind == FileType::Svg) {
++                images++;
++            }
++        }
++    }
++    // A text-only archive may legitimately contain a single README.txt.
++    if (!images && !len(texts)) {
++        texts = notes;
++    }
++    if (!len(texts)) {
++        return nullptr;
++    }
++    reading = images < 2 ? ArchiveReading::Text : ui ? ui->ChooseArchiveReading(path) : ArchiveReading::Images;
++    if (reading != ArchiveReading::Text) {
++        return nullptr;
++    }
++    i64 total = 0;
++    bool tooLarge = false;
++    for (auto* entry : texts) {
++        int size = entry->fileSizeUncompressed;
++        total += size;
++        if (ArchiveTextExceedsLimit(size, total)) {
++            tooLarge = true;
++            break;
++        }
++    }
++    if (tooLarge) {
++        reading = ArchiveReading::Cancel;
++        if (ui) {
++            ui->ArchiveTextTooLarge();
++        }
++        return nullptr;
++    }
++    struct Member {
++        Str path;
++        int id;
++    };
++    Vec<Member> members;
++    for (auto* entry : texts) {
++        Str name = str::DupTemp(entry->name);
++        str::TransCharsInPlace(name, StrL("\\"), StrL("/"));
++        while (str::TrimPrefix(name, StrL("./"))) {
++        }
++        VecAppend(members, Member{name, entry->fileId});
++    }
++    std::sort(members.begin(), members.end(),
++              [](const Member& a, const Member& b) { return ArchiveTextLess(a.path, b.path); });
++    // Drop only the shared wrapper directories, never the individual books.
++    int skip = 0;
++    Str first = members[0].path;
++    Str last = members[len(members) - 1].path;
++    for (int i = 0; i < len(first) && i < len(last) && first.s[i] == last.s[i]; i++) {
++        if (first.s[i] == '/') {
++            skip = i + 1;
++        }
++    }
++    // Small collections keep their continuous pagination. Larger ones use the
++    // reader's chapter cache so a closed book need not retain layout objects.
++    bool spine = len(members) > 1 && (total >= 1024 * 1024 || len(members) > 32);
++    // Password failures must still be reported synchronously. Command line
++    // readers have no UI event loop to publish headings asynchronously.
++    AutoDelete<ArchiveTexts> pending;
++    if (spine && !archive->isEncrypted && ui && ui->CanLoadArchiveInBackground()) {
++        pending.o = new ArchiveTexts();
++        for (int i = 0; i < len(archive->fileInfos_); i++) {
++            VecAppend(pending->books, -1);
++        }
++    }
++    str::Builder d, opf, nav, order;
++    Vec<int> ends;
++    if (spine) {
++        opf.Append(StrL(
++            R"(<package version="2.0"><metadata/><manifest><item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>)"));
++        nav.Append(StrL("<ncx><navMap>"));
++        order.Append(StrL(R"(</manifest><spine toc="toc">)"));
++    } else {
++        StartTxtHtml(d);
++    }
++    StrVec names;
++    for (auto& member : members) {
++        AutoArenaSavepoint scope;
++        Str name(member.path.s + skip, member.path.len - skip - 4);
++        int book = len(names);
++        names.Append(name);
++        Str title = EscapeTxtTemp(path::GetBaseNameTemp(name));
++        if (spine) {
++            if (!pending.o) {
++                StartTxtHtml(d);
++            }
++            if (!opf.Append(
++                    fmt(R"(<item id="b%d" href="%d.xhtml" media-type="application/xhtml+xml"/>)", book, book)) ||
++                !order.Append(fmt(R"(<itemref idref="b%d"/>)", book)) ||
++                !nav.Append(
++                    fmt(R"(<navPoint><navLabel><text>%s</text></navLabel><content src="%d.xhtml"/>)", title, book))) {
++                return nullptr;
++            }
++        }
++        if (pending.o) {
++            pending->books[member.id] = book;
++            VecAppend(pending->files, member.id);
++            VecAppend(pending->cache, (IndexedText*)nullptr);
++            VecAppend(ends, 0);
++            if (!nav.Append(StrL("</navPoint>"))) {
++                return nullptr;
++            }
++            continue;
++        }
++        auto* fi = archive->GetFileDataById(member.id);
++        if (!fi || !fi->data || !d.Append(StrL("<h1>")) || !d.Append(title) || !d.Append(StrL("</h1>")) ||
++            !AppendTxt(d, Str(fi->data, fi->fileSizeUncompressed), spine ? &nav : nullptr, book)) {
++            return nullptr;
++        }
++        // This archive is private to the loader and is discarded on return.
++        free(fi->data);
++        fi->data = nullptr;
++        if (spine) {
++            if (!d.Append(StrL("</body></html>")) || !nav.Append(StrL("</navPoint>"))) {
++                return nullptr;
++            }
++            VecAppend(ends, len(ToStr(d)));
++        }
++    }
++    if (spine) {
++        if (!d.Append(ToStr(opf)) || !d.Append(ToStr(order)) || !d.Append(StrL("</spine></package>"))) {
++            return nullptr;
++        }
++        VecAppend(ends, len(ToStr(d)));
++        if (!d.Append(ToStr(nav)) || !d.Append(StrL("</navMap></ncx>"))) {
++            return nullptr;
++        }
++        VecAppend(ends, len(ToStr(d)));
++    } else if (!d.Append(StrL("</body></html>"))) {
++        return nullptr;
++    }
++    ArchiveTexts* cache = pending.o;
++    if (cache) {
++        cache->source = archive;
++        archive = nullptr;
++        pending.o = nullptr;
++    }
++    return OpenArchiveHtml(path, d.TakeStr(), names, ends, cache);
++}
++
+ static Str PalmDocToHTML(Str path) {
+     auto* doc = PalmDoc::CreateFromFile(path);
+     if (!doc) {
+@@ -5237,6 +5672,26 @@ static TempStr EbookLineSpacingCssTemp(float lineSpacing) {
+ // whose own element matches: publishers routinely put the font on a <span> or
+ // another inline element. pre, code, kbd, samp and tt are left out on purpose,
+ // so code stays monospace
++bool UsesShuLayout(FileType kind, int layout) {
++    return layout == 1 || (layout == 0 && kind == FileType::Mobi);
++}
++
++static TempStr ReadingFontsCssTemp(Str chinese, Str latin, bool code) {
++    str::Builder css;
++    if (chinese) {
++        css.Append(fmt("body { shu-cjk-font: \"%s\" !important; }\n", chinese));
++    }
++    if (latin) {
++        css.Append(fmt("body { shu-latin-font: \"%s\" !important; }\n", latin));
++    }
++    if (code) {
++        css.Append(
++            StrL("pre, code, kbd, samp, tt, pre *, code * { font-family: \"JetBrains Mono\", "
++                 "Consolas, monospace !important; shu-latin-font: normal !important; }\n"));
++    }
++    return str::DupTemp(ToStr(css));
++}
++
+ static TempStr DocumentFontCssTemp(Str fontName) {
+     if (len(fontName) == 0) {
+         return {};
+@@ -5666,7 +6121,7 @@ static bool EbookFontIsAvailable(fz_context* ctx, Str fontName) {
+ 
+ // stm is either freed or retained via _doc
+ bool EngineMupdf::LoadFromStream(fz_stream* stm, Str nameHint, PasswordUI* pwdUI) {
+-    if (!stm) {
++    if (!stm && !len(archiveEnds)) {
+         return false;
+     }
+     // a 3rd-party DLL might have unmasked fp exceptions on this thread, which
+@@ -5684,7 +6139,7 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, Str nameHint, PasswordUI* pwdUI
+     bool isPaper = false;
+     fz_var(isPaper);
+     fz_try(ctx) {
+-        isPaper = docx_page_size(ctx, stm, &paperDx, &paperDy) != 0;
++        isPaper = stm && docx_page_size(ctx, stm, &paperDx, &paperDy) != 0;
+     }
+     fz_catch(ctx) {
+         fz_report_error(ctx);
+@@ -5713,19 +6168,59 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, Str nameHint, PasswordUI* pwdUI
+     TempStr userCss = StrL("img { height: auto !important; max-width: 100% !important; }\n");
+     int usePublisherCss = 1; // use the document's own (publisher) CSS by default
+     FileType kind = GuessFileTypeFromName(nameHint, true);
++    bool readingText = archiveReading == ArchiveReading::Text ||
++                       (kind == FileType::HTML && GuessFileTypeFromName(FilePath(), true) == FileType::Txt);
+     bool webDoc = kind == FileType::Markdown || kind == FileType::HTML;
++    Str requestedLatin;
+     Str requestedFontName; // the font name, checked for existence after layout
+     bool preserveMarkdownBreaks = false;
+-    auto* eBookUI = webDoc ? nullptr : GetEBookUI();
+-    if (webDoc) {
++    auto* eBookUI = webDoc || readingText ? nullptr : GetEBookUI();
++    if (readingText) {
++        // The web reader uses 18 CSS pixels (13.5 pt). On A5 retain its
++        // leading, serif stack and heading scale, with narrower page margins.
++        WebDocStyle style = GetWebDocStyle(FileType::Markdown);
++        readingPaper = style.readingPaper;
++        requestedFontName = style.fontName;
++        requestedLatin = style.latinFontName;
++        lfontDy = style.fontSize > 0 ? style.fontSize : 13.5f;
++        if (style.lineSpacing <= 0) {
++            style.lineSpacing = 1.88f;
++        }
++        userCss = StrL(R"CSS(
++            @page { margin: 2.3em 2.35em; }
++            body { margin: 0; font-family: Georgia, serif; }
++            div { white-space: pre-wrap; text-align: justify; margin: 0;
++                  font-family: SimSun, "Noto Serif CJK SC", "Source Han Serif SC", STSong, Georgia, serif; }
++            .chapter-break { page-break-after: always; }
++            .chapter-gap { padding-top: .35em; }
++            .chapter-gap + h2 { margin-top: 0; }
++            .rule { padding-top: .18em; margin-bottom: 1em; page-break-after: avoid; }
++            h1, h2 { font-weight: bold; line-height: 1.4; page-break-after: avoid; }
++            h1 { font-size: 1.95em; text-align: center; margin: .65em 0 .7em; }
++            h2 { font-size: 1.42em; margin: 1.15em 0 .65em; padding: 0 0 .18em .5em; }
++        )CSS");
++        userCss = str::JoinTemp(userCss, ReadingFontsCssTemp(requestedFontName, requestedLatin, false),
++                                WebDocMetricsCssTemp(style, DpiScale(lfontDy, displayDPI)));
++    } else if (webDoc) {
+         WebDocStyle style = GetWebDocStyle(kind);
++        readingPaper = style.readingPaper;
+         preserveMarkdownBreaks = kind == FileType::Markdown && style.preserveLineBreaks;
+         requestedFontName = style.fontName;
+-        userCss = str::JoinTemp(userCss, DocumentFontCssTemp(requestedFontName),
+-                                WebDocMetricsCssTemp(style, DpiScale(style.fontSize, displayDPI)));
++        requestedLatin = style.latinFontName;
++        userCss =
++            str::JoinTemp(userCss,
++                          kind == FileType::Markdown ? ReadingFontsCssTemp(requestedFontName, requestedLatin, true)
++                                                     : DocumentFontCssTemp(requestedFontName),
++                          WebDocMetricsCssTemp(style, DpiScale(style.fontSize, displayDPI)));
+     } else if (eBookUI) {
+         // FileStates -> EBookUI overrides the global section for this document
+-        EBookUISettings s = MergeEBookUI(eBookUI, GetFileEBookUI(FilePath()));
++        auto* perFile = GetFileEBookUI(FilePath());
++        EBookUISettings s = MergeEBookUI(eBookUI, perFile);
++        bool book = kind == FileType::Epub || kind == FileType::Mobi;
++        int layout = perFile ? perFile->readingLayout : 0;
++        if (book && perFile) {
++            readingPaper = perFile->readingPaper;
++        }
+         // accept any reasonable font size; the old upper bound of 30 made
+         // larger sizes silently revert to the default (#2276). 256 is just a
+         // sanity cap to reject garbage values.
+@@ -5741,20 +6236,52 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, Str nameHint, PasswordUI* pwdUI
+             // after any LayoutDx override, so the user still sets line length
+             ldy = limitValue(ldx * gEbookLayoutAspect, 150.f, 5000.f);
+         }
+-        requestedFontName = EbookFontNameFromSetting(s.fontName);
+-        TempStr generated = EbookGeneratedCssTemp(s.fontName, s.margin, s.lineSpacing, layoutDPI);
+-        if (generated) {
+-            userCss = str::JoinTemp(generated, userCss);
+-        }
+-        if (s.customCSS) {
+-            userCss = str::JoinTemp(userCss, s.customCSS);
++        if (book && UsesShuLayout(kind, layout)) {
++            WebDocStyle style = GetWebDocStyle(FileType::Markdown);
++            lfontDy = s.fontSize > 6 && s.fontSize < 256 ? s.fontSize : (style.fontSize > 0 ? style.fontSize : 13.5f);
++            style.lineSpacing = s.lineSpacing > 0 ? s.lineSpacing : (style.lineSpacing > 0 ? style.lineSpacing : 1.88f);
++            requestedFontName = s.fontName ? EbookFontNameFromSetting(s.fontName) : style.fontName;
++            requestedLatin = perFile && perFile->latinFontName ? EbookFontNameFromSetting(perFile->latinFontName)
++                                                               : style.latinFontName;
++            usePublisherCss = 0;
++            userCss = str::JoinTemp(userCss, StrL(R"CSS(
++                @page { margin: 2.3em 2.35em; }
++                body { margin: 0; font-family: SimSun, "Noto Serif CJK SC", STSong, Georgia, serif; }
++                p { text-align: justify; margin: 0 0 .45em; text-indent: 2em; }
++                h1, h2, h3 { font-weight: bold; line-height: 1.4; page-break-after: avoid; }
++                h1 { font-size: 1.95em; text-align: center; margin: .65em 0 .7em; }
++                h2 { font-size: 1.42em; margin: 1.15em 0 .65em; }
++            )CSS"),
++                                    EbookMarginCssTemp(s.margin, layoutDPI));
++            userCss = str::JoinTemp(userCss, ReadingFontsCssTemp(requestedFontName, requestedLatin, true),
++                                    WebDocMetricsCssTemp(style, DpiScale(lfontDy, layoutDPI)));
++            if (s.customCSS) {
++                userCss = str::JoinTemp(userCss, s.customCSS);
++            }
++        } else if (!book || layout != 2) {
++            requestedFontName = EbookFontNameFromSetting(s.fontName);
++            bool epub = kind == FileType::Epub;
++            TempStr generated = EbookGeneratedCssTemp(epub ? Str{} : s.fontName, s.margin, s.lineSpacing, layoutDPI);
++            if (epub) {
++                requestedLatin = perFile ? EbookFontNameFromSetting(perFile->latinFontName) : Str{};
++                generated = str::JoinTemp(generated, ReadingFontsCssTemp(requestedFontName, requestedLatin, true));
++            }
++            if (generated) {
++                userCss = str::JoinTemp(generated, userCss);
++            }
++            if (s.customCSS) {
++                userCss = str::JoinTemp(userCss, s.customCSS);
++            }
++            usePublisherCss = s.ignoreDocumentCSS ? 0 : 1;
++        } else {
++            // Keep the paper and viewport but discard reader typography.
++            lfontDy = kind == FileType::Epub ? layoutFontEm : 8.f;
+         }
+-        usePublisherCss = s.ignoreDocumentCSS ? 0 : 1;
+     }
+     ebookUserCss = str::Dup(arena, userCss);
+     ebookPublisherCss = usePublisherCss;
+     Color themePageBg;
+-    TempStr themeCss = ReflowDocumentThemeCssTemp(themePageBg);
++    TempStr themeCss = ReflowDocumentThemeCssTemp(themePageBg, readingText, readingPaper);
+     if (themeCss) {
+         userCss = str::JoinTemp(userCss, themeCss);
+     }
+@@ -5786,7 +6313,9 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, Str nameHint, PasswordUI* pwdUI
+     fz_try(ctx) {
+         // docx_to_html puts the pictures here, so the layout reads them by name
+         // instead of from data: URIs in the HTML
+-        if (kind == FileType::Docx) {
++        if (len(archiveEnds)) {
++            dir = NewTextSpine(ctx, this);
++        } else if (kind == FileType::Docx) {
+             dir = fz_new_tree_archive(ctx, nullptr);
+         }
+         if (preserveMarkdownBreaks) {
+@@ -5837,6 +6366,9 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, Str nameHint, PasswordUI* pwdUI
+     // EBookUI.FontName only affects reflowable documents, and a name we can't
+     // resolve silently renders in the default font. Note it for the UI (#4600).
+     // After fz_layout_document, so a font that was used is already cached.
++    if (requestedLatin && isReflowable && !EbookFontIsAvailable(ctx, requestedLatin)) {
++        ebookFontUnavailable = str::Dup(arena, requestedLatin);
++    }
+     if (requestedFontName && isReflowable) {
+         if (!EbookFontIsAvailable(ctx, requestedFontName)) {
+             ebookFontUnavailable = str::Dup(arena, requestedFontName);
+@@ -6602,7 +7134,9 @@ int EngineMupdf::LayOutChapter(int chapter) {
+         fz_var(bound);
+         fz_try(ctx) {
+             n = fz_count_chapter_pages(ctx, _doc, chapter - 1);
+-            if (n >= 1) {
++            // Our generated texts have no fixed viewport. Reuse the uniform
++            // layout size instead of parsing evicted chapters again on the UI thread.
++            if (n >= 1 && !len(archiveEnds)) {
+                 // Every page of one HTML chapter shares html->page_w/h.
+                 page = fz_load_chapter_page(ctx, _doc, chapter - 1, 0);
+                 bound = fz_bound_page(ctx, page);
+@@ -7221,6 +7755,111 @@ TocTree* EngineMupdf::GetToc() {
+     return BuildToc();
+ }
+ 
++// Keep folder labels out of the text flow. Each h1 already has a precise
++// destination, and its h2 children are the chapters of that file only.
++static TocItem* GroupArchiveBooks(EngineMupdf* e, TocItem* books, int& idCounter) {
++    int n = 0;
++    for (auto* book = books; book; book = book->next) {
++        n++;
++    }
++    if (n != len(e->archiveNames)) {
++        return books;
++    }
++    struct Level {
++        TocItem* parent;
++        TocItem** tail;
++        Str name;
++        int firstBook = 0;
++    };
++    TocItem* root = nullptr;
++    Level levels[64] = {};
++    levels[0].tail = &root;
++    int previous = 0;
++    int index = 0;
++    auto closeFolders = [&](int depth, int end) {
++        while (previous > depth) {
++            Level& level = levels[previous--];
++            TocItem* folder = level.parent;
++            folder->fontFlags = 1 << kFontBitBold;
++            folder->title = str::Dup(e->arena, fmt("%s（%d 篇）", folder->title, end - level.firstBook));
++        }
++    };
++    while (books) {
++        TocItem* book = books;
++        books = books->next;
++        book->next = nullptr;
++        Str name = e->archiveNames.At(index);
++        int depth = 0;
++        Str part;
++        while (depth < 63 && str::CutChar(name, '/', &part, &name)) {
++            if (!len(part) || str::Eq(part, StrL(".")) || str::Eq(part, StrL(".."))) {
++                continue;
++            }
++            if (depth < previous && str::Eq(levels[depth + 1].name, part)) {
++                depth++;
++                continue;
++            }
++            closeFolders(depth, index);
++            auto* folder = AllocTocItem(e->arena, part, book->pageNo);
++            folder->id = ++idCounter;
++            folder->parent = levels[depth].parent;
++            folder->dest = book->dest;
++            folder->destNotOwned = true;
++            folder->loc = book->loc;
++            *levels[depth].tail = folder;
++            levels[depth].tail = &folder->next;
++            levels[++depth] = {folder, &folder->child, part, index};
++            previous = depth;
++        }
++        closeFolders(depth, index);
++        index++;
++        book->parent = levels[depth].parent;
++        book->isOpenDefault = n == 1;
++        *levels[depth].tail = book;
++        levels[depth].tail = &book->next;
++    }
++    closeFolders(0, index);
++    return root;
++}
++
++// Append to existing nodes on the UI thread so bookmarks and previously
++// returned destination pointers stay valid while the index fills in.
++bool EngineMupdf::PublishChapterHeadings() {
++    if (!archiveTexts || !len(archiveBooks)) {
++        return false;
++    }
++    ScopedRecursiveMutex scopeDoc(&docLock);
++    bool changed = false;
++    for (int i = 0; i < len(archiveBooks); i++) {
++        auto* parent = archiveBooks[i];
++        if (parent->child) {
++            continue;
++        }
++        auto* item = archiveTexts->Get(i);
++        if (!item) {
++            continue;
++        }
++        TocItem** tail = &parent->child;
++        for (int j = 0; j < len(item->headings); j++) {
++            AutoArenaSavepoint scope;
++            auto* target = New<fz_outline>(arena);
++            target->uri = str::Dup(arena, fmt("%d.xhtml#c%d", i, j + 1)).s;
++            target->title = str::Dup(arena, item->headings.At(j)).s;
++            auto* dest = AllocDest<PageDestinationMupdf>(arena, nullptr, target);
++            dest->loc = {i + 1, 0};
++            dest->pageNo = -1;
++            auto* child = NewTocItemWithDestination(arena, parent, item->headings.At(j), dest);
++            child->loc = dest->loc;
++            child->pageNo = -1;
++            child->id = ++archiveTocId;
++            *tail = child;
++            tail = &child->next;
++            changed = true;
++        }
++    }
++    return changed;
++}
++
+ TocTree* EngineMupdf::BuildToc() {
+     int idCounter = 0;
+ 
+@@ -7234,6 +7873,19 @@ TocTree* EngineMupdf::BuildToc() {
+     if (outline) {
+         root = BuildTocTree(nullptr, outline, idCounter, false, 0);
+         ApplyOutlineStyles(Ctx(), _doc, root);
++        if (archiveHtml) {
++            if (archiveTexts) {
++                for (auto* book = root; book; book = book->next) {
++                    VecAppend(archiveBooks, book);
++                }
++                if (len(archiveBooks) != len(archiveNames)) {
++                    VecReset(archiveBooks);
++                }
++            }
++            root = GroupArchiveBooks(this, root, idCounter);
++            archiveTocId = idCounter;
++            PublishChapterHeadings();
++        }
+     }
+     if (attachments) {
+         att = BuildTocTree(nullptr, attachments, idCounter, true, 0);
+@@ -8166,7 +8818,10 @@ static FzPageInfo* GetFzPageInfoLocked(const PageRenderScope& scope, Location lo
          return pageInfo;
      }
  
@@ -2382,7 +4855,7 @@ index e5d3982..35fdf9c 100644
  
      fz_stext_page* stext = nullptr;
      fz_var(stext);
-@@ -8179,14 +8198,22 @@ static FzPageInfo* GetFzPageInfoLocked(const PageRenderScope& scope, Location lo
+@@ -8179,14 +8834,22 @@ static FzPageInfo* GetFzPageInfoLocked(const PageRenderScope& scope, Location lo
          stext = NewStextPage(ctx, page, &opts, cookie, StextRun::Contents, list);
          // a list built before the chapter's layout finished is empty, while the
          // page would already run with content: don't cache that as the text
@@ -2406,6 +4879,63 @@ index e5d3982..35fdf9c 100644
      fz_link* link = nullptr;
      fz_try(ctx) {
          link = fz_load_links(ctx, page);
+@@ -12024,7 +12687,7 @@ static Str ReadPdfStreamData(EngineMupdf* e) {
+ }
+ 
+ Str EngineMupdf::GetFileData() {
+-    if (isOfficePreview) {
++    if (isOfficePreview || archiveHtml) {
+         return file::ReadFile(FilePath());
+     }
+     if (!pdfdoc) {
+@@ -16590,7 +17253,9 @@ void EngineMupdf::ApplyReflowThemeCss() {
+ #endif
+     CancelBackgroundChapterLayout();
+     Color pageBg;
+-    TempStr themeCss = ReflowDocumentThemeCssTemp(pageBg);
++    bool readingText =
++        archiveReading == ArchiveReading::Text || GuessFileTypeFromName(FilePath(), true) == FileType::Txt;
++    TempStr themeCss = ReflowDocumentThemeCssTemp(pageBg, readingText, readingPaper);
+     TempStr fullCss = ebookUserCss;
+     if (themeCss) {
+         fullCss = fullCss ? str::JoinTemp(fullCss, themeCss) : themeCss;
+diff --git a/src/shared/EngineMupdf.h b/src/shared/EngineMupdf.h
+index a856a19..61a8f83 100644
+--- a/src/shared/EngineMupdf.h
++++ b/src/shared/EngineMupdf.h
+@@ -80,7 +80,7 @@ struct FzPageInfo {
+ 
+ class EngineMupdf : public EngineBase {
+   public:
+-    EngineMupdf();
++    explicit EngineMupdf(size_t storeBytes = FZ_STORE_DEFAULT);
+     ~EngineMupdf() override;
+     EngineBase* Clone() override;
+ 
+@@ -208,6 +208,15 @@ class EngineMupdf : public EngineBase {
+     // HTML, FB2, MOBI, Markdown, text: mupdf's html-doc, which resolves its
+     // outline at layout (not EPUB, which resolves an entry when asked)
+     bool isHtmlDoc = false;
++    Str archiveHtml;
++    // End offsets of the individual HTML documents, followed by OPF and NCX.
++    Vec<int> archiveEnds;
++    struct ArchiveTexts* archiveTexts = nullptr;
++    Vec<TocItem*> archiveBooks;
++    int archiveTocId = 0;
++    void PrepareChapterSources(int job) override;
++    bool PublishChapterHeadings() override;
++    StrVec archiveNames;
+     bool isOfficePreview = false;
+     // the PDF denies printing, copying, editing etc. to whoever opens it
+     bool hasRestrictions = false;
+@@ -297,6 +306,7 @@ class EngineMupdf : public EngineBase {
+     // the layout size passed to fz_layout_document, so a later theme-color
+     // change can restyle without reopening the file
+     Str ebookUserCss;
++    int readingPaper = 0;
+     int ebookPublisherCss = 1;
+     // the page background of the theme overlay a reflowable document is styled
+     // with, white for other documents; written and read under renderLock
 diff --git a/src/shared/FileThumbnailsCommon.cpp b/src/shared/FileThumbnailsCommon.cpp
 index 54cc06a..ad1197a 100644
 --- a/src/shared/FileThumbnailsCommon.cpp
@@ -2471,30 +5001,191 @@ index 54cc06a..ad1197a 100644
  }
  
  // width and height from the IHDR chunk that follows the 8-byte signature;
+diff --git a/src/shared/HtmlFormatter.cpp b/src/shared/HtmlFormatter.cpp
+index 3d3bf7a..4b83395 100644
+--- a/src/shared/HtmlFormatter.cpp
++++ b/src/shared/HtmlFormatter.cpp
+@@ -118,6 +118,7 @@ HtmlFormatter::HtmlFormatter(HtmlFormatterArgs* args)
+     defaultFontName = str::Dup(ToUtf8Temp(args->GetFontName()));
+     defaultFontSize = args->fontSize;
+     overrideFontName = args->overrideFontName;
++    latinFont = args->latinFont;
+ 
+     // pre-size each font's measured-text cache from the size of the text: text
+     // runs are mostly words (avg. ~6 bytes of html) and many repeat, so guess
+@@ -1274,6 +1275,48 @@ void HtmlFormatter::HandleHtmlTag(HtmlToken* t) {
+     HandleDirAttr(t);
+ }
+ 
++// Some MOBI editions mix ASCII zeroes into Chinese years (二00九年).
++// Only substitute glyphs. Search, copy and filepos links need the original bytes.
++static bool IsChineseYearZero(Str text, int start, int end) {
++    int count = end - start;
++    if (count > 3 || start == 0) {
++        return false;
++    }
++    for (int i = start; i < end; i++) {
++        if (text.s[i] != '0') {
++            return false;
++        }
++    }
++    auto isDigit = [](int c) {
++        return c == U'〇' || c == U'零' || c == U'一' || c == U'二' || c == U'三' || c == U'四' || c == U'五' ||
++               c == U'六' || c == U'七' || c == U'八' || c == U'九';
++    };
++    int left = start;
++    int first = 0;
++    while (count < 4) {
++        int c = Utf8CodepointPrev(text, left);
++        if (!isDigit(c) && c != '0') {
++            break;
++        }
++        first = c;
++        count++;
++    }
++    if (first != U'一' && first != U'二') {
++        return false;
++    }
++    while (count++ < 4) {
++        int c = Utf8CodepointNext(text, end);
++        if (!isDigit(c) && c != '0') {
++            return false;
++        }
++    }
++    return Utf8CodepointNext(text, end) == U'年';
++}
++
++static TempStr YearZeroGlyphs(Str source) {
++    return str::ReplaceTemp(source, StrL("0"), StrL("〇"));
++}
++
+ void HtmlFormatter::HandleText(Str curr) {
+     if (preFormatted) {
+         // don't collapse whitespace and respect text newlines
+@@ -1304,8 +1347,36 @@ void HtmlFormatter::HandleText(Str curr) {
+         currReparseIdx += skipped;
+         Str text = curr;
+         text.len = str::TrimNonWs(curr);
+-        if (len(text) > 0) {
+-            EmitTextRun(text);
++        if (len(latinFont) == 0 || str::Contains(text, StrL("&"))) {
++            if (len(text) > 0) {
++                EmitTextRun(text);
++            }
++            continue;
++        }
++        // Keep original source slices for MOBI bookmarks and filepos links.
++        for (int start = 0; start < len(text);) {
++            bool latin = (u8)text.s[start] < 128;
++            int end = start + 1;
++            while (end < len(text) && ((u8)text.s[end] < 128) == latin) {
++                end++;
++            }
++            Str run(text.s + start, end - start);
++            if (latin && IsChineseYearZero(text, start, end)) {
++                currReparseIdx = htmlParser->PosOf(run);
++                RectF bbox = MeasureTextCached(YearZeroGlyphs(run));
++                EnsureDx(bbox.dx);
++                auto instr = DrawInstr::Text(run, bbox, dirRtl);
++                instr.yearZero = true;
++                AppendInstr(instr);
++                currX += bbox.dx;
++            } else if (latin) {
++                SetFont(latinFont, CurrFont()->GetStyle());
++                EmitTextRun(run);
++                RevertStyleChange();
++            } else {
++                EmitTextRun(run);
++            }
++            start = end;
+         }
+     }
+ }
+@@ -1509,7 +1580,7 @@ static void DrawHtmlText(PlatformTextRender* textDraw, Vec<DrawInstr>* drawInstr
+         RectF bbox = i.bbox;
+         bbox.Offset(offX, offY);
+         if (DrawInstrType::String == i.type || DrawInstrType::RtlString == i.type) {
+-            TempStr buf = str::DupTemp(i.str);
++            TempStr buf = i.yearZero ? YearZeroGlyphs(i.str) : str::DupTemp(i.str);
+             RemoveSoftHyphensInPlace(buf);
+             textDraw->Draw(buf, bbox, DrawInstrType::RtlString == i.type);
+         } else if (DrawInstrType::SetFont == i.type) {
+diff --git a/src/shared/HtmlFormatter.h b/src/shared/HtmlFormatter.h
+index 71d1c12..b1d9e2e 100644
+--- a/src/shared/HtmlFormatter.h
++++ b/src/shared/HtmlFormatter.h
+@@ -33,6 +33,7 @@ enum class DrawInstrType {
+ 
+ struct DrawInstr {
+     DrawInstrType type{DrawInstrType::Unknown};
++    bool yearZero = false;
+     // Text, link target, anchor name or encoded image.
+     ::Str str;
+     PlatformFont* font = nullptr;
+@@ -115,6 +116,7 @@ struct HtmlFormatterArgs {
+     float fontSize = 0;
+     float lineHeight = 0;
+     bool overrideFontName = false;
++    Str latinFont{};
+ 
+     // DrawInstr strings must outlive the formatter. Keep original HTML alive with
+     // the pages; copy generated strings and Gumbo attributes into this arena.
+@@ -200,6 +202,7 @@ struct HtmlFormatter {
+     Str defaultFontName;
+     float defaultFontSize = 0;
+     bool overrideFontName = false;
++    Str latinFont{};
+     Arena* textAllocator = nullptr;
+     PlatformTextRender* textMeasure = nullptr;
+ 
 diff --git a/src/shared/MarkdownToc.cpp b/src/shared/MarkdownToc.cpp
-index 77804a5..2fa7cce 100644
+index 77804a5..8458812 100644
 --- a/src/shared/MarkdownToc.cpp
 +++ b/src/shared/MarkdownToc.cpp
-@@ -527,9 +527,13 @@ Str CodeRunJs() {
+@@ -527,9 +527,36 @@ Str CodeRunJs() {
  // page colors follow the document color mode: ThemePageRenderColors gives
  // black-on-white (or FixedPageUI overrides) when DocumentColorsFollowTheme
  // is off and theme-derived page colors when it's on
 -MarkdownColors GetMarkdownColors() {
-+static MarkdownColors MarkdownPalette(bool followApp) {
++MarkdownColors ReadingPalette(bool followApp, int paper) {
      MarkdownColors c;
      Color fg = ThemePageRenderColors(c.bg);
 +    if (followApp && c.bg == kColWhite && fg == kColBlack && !IsLightColor(ThemeWindowBackgroundColor())) {
 +        c.bg = ThemeWindowBackgroundColor();
 +        fg = ThemeWindowTextColor();
 +    }
++    if (!ThemeUsesHighContrastColors()) {
++        switch (paper) {
++            case 1:
++                c.bg = kColWhite;
++                fg = kColBlack;
++                break;
++            case 2:
++                c.bg = MkRgb(248, 239, 216);
++                fg = MkRgb(63, 49, 32);
++                break;
++            case 3:
++                c.bg = MkRgb(218, 235, 218);
++                fg = MkRgb(31, 54, 42);
++                break;
++            case 4:
++                c.bg = MkRgb(30, 33, 38);
++                fg = MkRgb(218, 222, 227);
++                break;
++            default:
++                paper = 0;
++                break;
++        }
++    }
      bool dark = !IsLightColor(c.bg);
      bool isDefault = (c.bg == kColWhite) && (fg == kColBlack);
      // the default black-on-white gets the classic GitHub palette
-@@ -540,16 +544,32 @@ MarkdownColors GetMarkdownColors() {
+@@ -540,16 +567,50 @@ MarkdownColors GetMarkdownColors() {
      c.codeBg = isDefault ? MkRgb(0xf6, 0xf8, 0xfa) : AccentColor(c.bg, 8);
      c.mark = dark ? MkRgb(0xe6, 0xc2, 0x29) : MkRgb(0xff, 0xf8, 0xc5);
      c.markFg = dark ? MkRgb(0x1f, 0x23, 0x28) : c.fg;
-+    if (followApp && !ThemeUsesHighContrastColors() && (isDefault || (dark && c.bg == ThemeWindowBackgroundColor()))) {
++    if (!paper && followApp && !ThemeUsesHighContrastColors() &&
++        (isDefault || (dark && c.bg == ThemeWindowBackgroundColor()))) {
 +        c.bg = dark ? MkRgb(29, 30, 28) : MkRgb(250, 248, 242);
 +        c.fg = dark ? MkRgb(226, 222, 210) : MkRgb(37, 35, 31);
 +        c.link = dark ? MkRgb(228, 146, 126) : MkRgb(146, 53, 42);
@@ -2507,25 +5198,42 @@ index 77804a5..2fa7cce 100644
 -static TempStr MarkdownPageCssTemp() {
 -    MarkdownColors c = GetMarkdownColors();
 +MarkdownColors GetMarkdownColors() {
-+    return MarkdownPalette(false);
++    return ReadingPalette(false, 0);
 +}
 +
-+static TempStr MarkdownPageCssTemp(bool followApp = false) {
-+    MarkdownColors c = MarkdownPalette(followApp);
++static Color ReadingInk(const MarkdownColors& c) {
++    Color ink = IsLightColor(c.bg) ? MkRgb(27, 60, 47) : MkRgb(216, 227, 208);
++    return ThemeUsesHighContrastColors() ? c.fg : ink;
++}
++
++// Paged TXT shares the reading palette. Keep decoration out of the text
++// stream, so it cannot turn up in searches or copied passages.
++TempStr TxtReadingThemeCssTemp(Color& pageBg, int paper) {
++    MarkdownColors c = ReadingPalette(true, paper);
++    pageBg = c.bg;
++    TempStr ink = ColorToCssTemp(ReadingInk(c));
++    return fmt(
++        "html, body { background-color: %s; color: %s; } "
++        "h1, h2 { color: %s; } "
++        ".rule { border-top: 1.2pt solid %s; border-bottom: .5pt solid %s; } "
++        "h2 { border-left: .26em solid %s; border-bottom: .6pt solid %s; }",
++        ColorToCssTemp(c.bg), ColorToCssTemp(c.fg), ink, ink, ink, ColorToCssTemp(c.link), ColorToCssTemp(c.border));
++}
++
++static TempStr MarkdownPageCssTemp(bool followApp = false, int paper = 0) {
++    MarkdownColors c = ReadingPalette(followApp, paper);
      bool dark = !IsLightColor(c.bg);
      TempStr cssVars =
          fmt("--bg:%s; --fg:%s; --link:%s; --muted:%s; --border:%s; --code-bg:%s; --mark:%s; --mark-fg:%s;",
              ColorToCssTemp(c.bg), ColorToCssTemp(c.fg), ColorToCssTemp(c.link), ColorToCssTemp(c.muted),
              ColorToCssTemp(c.border), ColorToCssTemp(c.codeBg), ColorToCssTemp(c.mark), ColorToCssTemp(c.markFg));
 +    if (followApp) {
-+        Color ink = IsLightColor(c.bg) ? MkRgb(27, 60, 47) : MkRgb(216, 227, 208);
-+        cssVars =
-+            str::JoinTemp(cssVars, fmt("--press-ink:%s;", ColorToCssTemp(ThemeUsesHighContrastColors() ? c.fg : ink)));
++        cssVars = str::JoinTemp(cssVars, fmt("--press-ink:%s;", ColorToCssTemp(ReadingInk(c))));
 +    }
      // code colors: GitHub's light or dark palette
      Str syntax = dark ? StrL(
                              "--syntax-comment:#8b949e; --syntax-keyword:#ff7b72; --syntax-string:#a5d6ff; "
-@@ -1051,6 +1071,79 @@ Str ReadModeHtmlPage(Str markdown) {
+@@ -1051,6 +1112,79 @@ Str ReadModeHtmlPage(Str markdown) {
      return html.TakeStr();
  }
  
@@ -2567,7 +5275,7 @@ index 77804a5..2fa7cce 100644
 +blockquote > :first-child { margin-top: 0; }
 +blockquote > :last-child { margin-bottom: 0; }
 +hr { border: none; border-top: 3px double var(--border); margin: 2em 0; }
-+pre,code,kbd { font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; font-size: .87em; }
++pre,code,kbd,samp,tt { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; font-size: .87em; }
 +code,.code-copy { border-radius: 2px; }
 +pre { line-height: 1.65; tab-size: 4; border-radius: 0; border-block: 1px solid var(--border); }
 +pre code { font-size: inherit; }
@@ -2605,20 +5313,42 @@ index 77804a5..2fa7cce 100644
  // Convert Markdown to a full HTML page around the cmark-gfm-rendered body.
  Str MarkdownToHtmlPage(Str markdown) {
      // raw HTML is kept; tagfilter and kMarkdownCsp keep it from running script
-@@ -1070,7 +1163,11 @@ Str MarkdownToHtmlPage(Str markdown) {
+@@ -1070,7 +1204,33 @@ Str MarkdownToHtmlPage(Str markdown) {
               "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"));
      html.Append(Str(kMarkdownCsp, (int)(sizeof(kMarkdownCsp) - 1)));
      html.Append(StrL("<style>"));
 -    html.Append(Str(MarkdownPageCssTemp()));
 +    static bool reading = len(GetEnvVariableTemp(StrL("SHUPDF_MD"))) > 0;
-+    html.Append(Str(MarkdownPageCssTemp(reading)));
++    html.Append(Str(MarkdownPageCssTemp(reading, style.readingPaper)));
 +    if (reading) {
 +        html.Append(Str(kShuMarkdownCss, (int)(sizeof(kShuMarkdownCss) - 1)));
++    }
++    // Scope local faces to their own Unicode ranges, keeping the default
++    // Georgia / Song stack for any characters the chosen faces lack.
++    if (style.fontName || style.latinFontName) {
++        if (style.latinFontName) {
++            // Some variable fonts expose an optical-size suffix only to WebView2.
++            TempStr latin = str::ReplaceTemp(style.latinFontName, StrL("<"), StrL("\\3c "));
++            html.Append(
++                fmt("@font-face {font-family: ShuLatin; src:local(\"%s\"),local(\"%s Text\");"
++                    "unicode-range:U+0000-00FF,U+0100-024F,U+1E00-1EFF;}\n",
++                    latin, latin));
++        }
++        if (style.fontName) {
++            html.Append(
++                fmt("@font-face {font-family: ShuCJK; src:local(\"%s\");"
++                    "unicode-range:U+2010-2027,U+2E80-9FFF,U+AC00-D7AF,U+F900-FAFF,U+FF00-FFEF,U+20000-323AF;}\n",
++                    str::ReplaceTemp(style.fontName, StrL("<"), StrL("\\3c "))));
++        }
++        html.Append(
++            StrL("body {font-family: ShuLatin, ShuCJK, Georgia, \"Noto Serif CJK SC\","
++                 " \"Source Han Serif SC\", STSong, SimSun, serif;}\n"));
++        style.fontName = {};
 +    }
      html.Append(BrowserTypographyCssTemp(style));
      html.Append(StrL("</style>"));
      bool hasMath = BodyHasMath(Str(body));
-@@ -1078,6 +1175,9 @@ Str MarkdownToHtmlPage(Str markdown) {
+@@ -1078,6 +1238,9 @@ Str MarkdownToHtmlPage(Str markdown) {
          html.Append(Str(kMathStylesheet, (int)(sizeof(kMathStylesheet) - 1)));
      }
      html.Append(StrL("</head><body>"));
@@ -2628,6 +5358,74 @@ index 77804a5..2fa7cce 100644
      CodeBlockCounts counts = RewriteCodeBlocks(html, Str(body));
      cmark_mem* mem = cmark_get_default_mem_allocator();
      mem->free(body);
+diff --git a/src/shared/MarkdownToc.h b/src/shared/MarkdownToc.h
+index e971bca..0221495 100644
+--- a/src/shared/MarkdownToc.h
++++ b/src/shared/MarkdownToc.h
+@@ -40,6 +40,8 @@ struct MarkdownColors {
+     Color markFg = 0;
+ };
+ MarkdownColors GetMarkdownColors();
++TempStr TxtReadingThemeCssTemp(Color& pageBg, int paper);
++MarkdownColors ReadingPalette(bool followApp, int paper);
+ #if defined(SUMATRA_NG)
+ Str MarkdownForTextView(Str md, bool hardBreaks);
+ Str MarkdownHeadingId(Str title);
+diff --git a/src/shared/PdfDarkMode.h b/src/shared/PdfDarkMode.h
+index 3749cc1..950d4dd 100644
+--- a/src/shared/PdfDarkMode.h
++++ b/src/shared/PdfDarkMode.h
+@@ -38,7 +38,7 @@ bool DarkModeProfileUsesLegacyPostProcess(const DarkModeProfile* profile);
+ void BuildViewDarkModeProfile(EngineBase* engine, DarkModeProfile* profile);
+ bool EngineUsesDocumentColorsFollowTheme(EngineBase* engine);
+ bool EngineUsesReflowThemeCss(EngineBase* engine);
+-TempStr ReflowDocumentThemeCssTemp(Color& pageBg);
++TempStr ReflowDocumentThemeCssTemp(Color& pageBg, bool readingText = false, int paper = 0);
+ bool DocumentColorsFollowThemeEnabled();
+ DocumentColorsFollowTheme GetDocumentColorsFollowTheme();
+ DocumentColorsFollowTheme DocumentColorsFollowThemeFromString(Str v);
+diff --git a/src/shared/PdfDarkModeColor.cpp b/src/shared/PdfDarkModeColor.cpp
+index 848dd09..f74be10 100644
+--- a/src/shared/PdfDarkModeColor.cpp
++++ b/src/shared/PdfDarkModeColor.cpp
+@@ -6,6 +6,7 @@
+ #include "Settings.h"
+ #include "AppSettings.h"
+ #include "Theme.h"
++#include "MarkdownToc.h"
+ 
+ #include "PdfDarkMode.h"
+ 
+@@ -44,17 +45,27 @@ bool DocumentColorsFollowThemeEnabled() {
+ // User CSS overlay for MuPDF reflowable documents (EPUB, HTML, FB2, MOBI, TXT).
+ // Empty when the effective page colors are black-on-white (nothing to override).
+ // pageBg is the background the CSS gives the pages, white without one.
+-TempStr ReflowDocumentThemeCssTemp(Color& pageBg) {
++TempStr ReflowDocumentThemeCssTemp(Color& pageBg, bool readingText, int paper) {
++    if (readingText) {
++        return TxtReadingThemeCssTemp(pageBg, paper);
++    }
+     pageBg = kColWhite;
+     Color bgCol;
+     Color txtCol = ThemePageRenderColors(bgCol);
++    Color linkCol = ThemeWindowLinkColor();
++    if (paper >= 1 && paper <= 4 && !ThemeUsesHighContrastColors()) {
++        MarkdownColors c = ReadingPalette(false, paper);
++        bgCol = c.bg;
++        txtCol = c.fg;
++        linkCol = c.link;
++    }
+     if (bgCol == kColWhite && txtCol == kColBlack) {
+         return {};
+     }
+     pageBg = bgCol;
+     TempStr bg = ColorToCssTemp(bgCol);
+     TempStr fg = ColorToCssTemp(txtCol);
+-    TempStr link = ColorToCssTemp(ThemeWindowLinkColor());
++    TempStr link = ColorToCssTemp(linkCol);
+     // * first so html/body's background wins if MuPDF treats later rules as
+     // stronger (a trailing * { background: transparent } would leave the
+     // pixmap's white clear color showing through). Images are unaffected.
 diff --git a/src/shared/RenderCache.cpp b/src/shared/RenderCache.cpp
 index 175c40a..77b2619 100644
 --- a/src/shared/RenderCache.cpp
@@ -2995,7 +5793,7 @@ index 0f7d602..6aaa29f 100644
  #if OS_WIN
      int PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, TilePosition tile, Rect tileOnScreen,
 diff --git a/src/shared/SumatraPDFCommon.cpp b/src/shared/SumatraPDFCommon.cpp
-index ca3eea0..b97682d 100644
+index ca3eea0..eef6289 100644
 --- a/src/shared/SumatraPDFCommon.cpp
 +++ b/src/shared/SumatraPDFCommon.cpp
 @@ -808,13 +808,21 @@ bool showTocByDefault(Str path, EngineBase* engine) {
@@ -3010,7 +5808,7 @@ index ca3eea0..b97682d 100644
          return true;
      }
 -    return EngineCbxHasComicInfoToc(engine);
-+    if (EngineCbxHasComicInfoToc(engine)) {
++    if ((engine && engine->archiveReading == ArchiveReading::Text) || EngineCbxHasComicInfoToc(engine)) {
 +        return true;
 +    }
 +    auto* toc = engine && engine->kind == kindEngineComicBooks ? engine->GetToc() : nullptr;
@@ -3023,6 +5821,30 @@ index ca3eea0..b97682d 100644
  }
  
  bool IsEbookFileType(FileType ft) {
+@@ -829,8 +837,11 @@ DisplayMode DisplayModeForNewDocument(Str path, EngineBase* engine) {
+     DisplayMode dm = gSettings->defaultDisplayModeEnum;
+     Str modeStr;
+     Kind k = engine ? engine->kind : nullptr;
+-    if (k == kindEngineComicBooks || k == kindEngineImageDir ||
+-        (path && IsEngineCbxSupportedFileType(GuessFileTypeFromName(path, true)))) {
++    if ((engine && engine->archiveReading == ArchiveReading::Text) ||
++        (path && GuessFileTypeFromName(path, true) == FileType::Txt)) {
++        modeStr = gSettings->eBookUI.defaultDisplayMode;
++    } else if (k == kindEngineComicBooks || k == kindEngineImageDir ||
++               (path && IsEngineCbxSupportedFileType(GuessFileTypeFromName(path, true)))) {
+         modeStr = gSettings->comicBookUI.defaultDisplayMode;
+     } else if (k == kindEngineEpub || k == kindEngineFb2 || k == kindEngineMobi || k == kindEnginePdb ||
+                k == kindEngineHtml || (path && IsEbookFileType(GuessFileTypeFromName(path, true)))) {
+@@ -847,6 +858,9 @@ DisplayMode DisplayModeForNewDocument(Str path, EngineBase* engine) {
+ // Remembered FileState wins.
+ float ZoomForNewDocument(Str path, EngineBase* engine, float fallback) {
+     Kind k = engine ? engine->kind : nullptr;
++    if (engine && engine->archiveReading == ArchiveReading::Text) {
++        return fallback;
++    }
+     if (k == kindEngineComicBooks || (path && IsEngineCbxSupportedFileType(GuessFileTypeFromName(path, true)))) {
+         float z = gSettings->comicBookUI.defaultZoomFloat;
+         if (z != 0) {
 diff --git a/src/shared/Theme.cpp b/src/shared/Theme.cpp
 index ab274f2..65b3129 100644
 --- a/src/shared/Theme.cpp
@@ -3121,7 +5943,7 @@ index ab274f2..65b3129 100644
          gThemeLight->colorizeControls = true;
          gThemeLight->controlBackgroundColor.wasParsed = true;
 diff --git a/src/shared/ToolbarCommon.cpp b/src/shared/ToolbarCommon.cpp
-index 9fa394d..056bf1a 100644
+index 9fa394d..3e2895b 100644
 --- a/src/shared/ToolbarCommon.cpp
 +++ b/src/shared/ToolbarCommon.cpp
 @@ -111,6 +111,9 @@ Color TbSubtleBgColor() {
@@ -3134,6 +5956,48 @@ index 9fa394d..056bf1a 100644
      return AccentColor(TbBgColor(), 28);
  }
  
+@@ -471,6 +474,9 @@ static ToolbarButtonInfo gToolbarButtons[] = {
+     {gIconOcr, CmdToggleAutoOcr, TrN("Auto OCR")},
+     {gIconSpeak, CmdToggleReadAloud, TrN("Read Aloud")},
+     {nullptr, 0, {}}, // separator
++#if !defined(SUMATRA_NG)
++    {gIconAnnotFreeText, kReadingLayout, StrL("书树排版 / 原书排版")},
++#endif
+     {gIconLayoutContinuous, CmdZoomFitWidthAndContinuous, TrN("Fit Width and Show Pages Continuously")},
+     {gIconLayoutSinglePage, CmdZoomFitPageAndSinglePage, TrN("Fit a Single Page")},
+     {gIconRotateLeft, CmdRotateLeft, TrN("Rotate &Left")},
+@@ -906,6 +912,10 @@ bool ToolbarHasSplitMenu(int cmdId) {
+ // we remove toolbar buttons for un-availalbe commands
+ bool IsCmdAvailable(MainWindow* win, int cmdId, AppCommandCtx* ctx) {
+     switch (cmdId) {
++#if !defined(SUMATRA_NG)
++        case kReadingLayout:
++            return CanToggleReadingLayout(win->CurrentTab());
++#endif
+         case CmdZoomFitWidthAndContinuous:
+         case CmdZoomFitPageAndSinglePage:
+         case CmdRotateLeft:
+@@ -939,6 +949,8 @@ bool IsCmdAvailable(MainWindow* win, int cmdId, AppCommandCtx* ctx) {
+ 
+ bool IsCmdEnabled(MainWindow* win, int cmdId, AppCommandCtx* ctx) {
+     switch (cmdId) {
++        case kReadingLayout:
++            return true;
+         case CmdNextTab:
+         case CmdPrevTab:
+         case CmdNextTabSmart:
+diff --git a/src/shared/ToolbarCommon.h b/src/shared/ToolbarCommon.h
+index 7b2e5d7..4f02998 100644
+--- a/src/shared/ToolbarCommon.h
++++ b/src/shared/ToolbarCommon.h
+@@ -17,6 +17,7 @@ constexpr int kMaxLayoutButtons = 64;
+ // is by a command. those are just background for area to be
+ // covered by other HWNDs. They need the right size
+ constexpr int PageInfoId = (int)CmdLast + 16;
++constexpr int kReadingLayout = (int)CmdLast + 25;
+ constexpr int WarningMsgId = (int)CmdLast + 17;
+ 
+ struct ChangeColorsArgs;
 diff --git a/src/shared/Translations.cpp b/src/shared/Translations.cpp
 index dd8c6ba..588eeb4 100644
 --- a/src/shared/Translations.cpp
@@ -3153,3 +6017,234 @@ index dd8c6ba..588eeb4 100644
      if (!data) {
          logf("SetCurrentLangByCode: translations.txt not found in IDR_EMBEDDED_PAK\n");
          AtomicPtrSet(&gCurrentCatalog, nullptr);
+diff --git a/src/shared/mupdf/mupdf_load_system_font.c b/src/shared/mupdf/mupdf_load_system_font.c
+index 768f2cf..d65379f 100644
+--- a/src/shared/mupdf/mupdf_load_system_font.c
++++ b/src/shared/mupdf/mupdf_load_system_font.c
+@@ -472,6 +472,8 @@ static void parseTTF(fz_context* ctx, fz_stream* file, int offset, int index, co
+ 
+     char szPSName[MAX_FACENAME] = {0};
+     char szTTName[MAX_FACENAME] = {0};
++    char variableFamily[MAX_FACENAME] = {0};
++    BOOL variable = FALSE;
+     char szStyle[MAX_FACENAME] = {0};
+     char szCJKName[MAX_FACENAME] = {0};
+     int i, count, tblOffset;
+@@ -489,6 +491,9 @@ static void parseTTF(fz_context* ctx, fz_stream* file, int offset, int index, co
+     for (i = 0; i < count; i++) {
+         int entryOffset = offset + sizeof(TT_OFFSET_TABLE) + i * sizeof(TT_TABLE_DIRECTORY);
+         safe_read(ctx, file, entryOffset, (char*)&tblDirBE, sizeof(TT_TABLE_DIRECTORY));
++        if (BEtoHl(tblDirBE.uTag) == TTAG_fvar) {
++            variable = TRUE;
++        }
+         if (!BEtoHl(tblDirBE.uTag) || BEtoHl(tblDirBE.uTag) == TTAG_name) {
+             break;
+         }
+@@ -525,6 +530,8 @@ static void parseTTF(fz_context* ctx, fz_stream* file, int offset, int index, co
+                 read_ttf_string(ctx, file, tblOffset, &ttRecordBE, szCJKName, sizeof(szCJKName));
+             } else if (TT_NAME_ID_FONT_FAMILY == nameId) {
+                 read_ttf_string(ctx, file, tblOffset, &ttRecordBE, szTTName, sizeof(szTTName));
++            } else if (variable && TT_NAME_ID_TYPOGRAPHIC_FAMILY == nameId) {
++                read_ttf_string(ctx, file, tblOffset, &ttRecordBE, variableFamily, sizeof(variableFamily));
+             } else if (TT_NAME_ID_FONT_SUBFAMILY == nameId) {
+                 read_ttf_string(ctx, file, tblOffset, &ttRecordBE, szStyle, sizeof(szStyle));
+             } else if (TT_NAME_ID_PS_NAME == nameId) {
+@@ -573,6 +580,12 @@ static void parseTTF(fz_context* ctx, fz_stream* file, int offset, int index, co
+             append_mapping(ctx, ttName, path, index);
+         }
+     }
++    // Windows can list a variable font under its typographic family (name ID 16)
++    // while the legacy family (ID 1) includes an extra optical size like "Text".
++    if (variableFamily[0] && (!szStyle[0] || streqi(szStyle, "Regular")) && !font_name_eq(variableFamily, szTTName) &&
++        !font_name_eq(variableFamily, szPSName)) {
++        append_mapping(ctx, variableFamily, path, index);
++    }
+     if (szCJKName[0]) {
+         makeFakePSName(szCJKName, szStyle);
+         if (!font_name_eq(szCJKName, szPSName) && !font_name_eq(szCJKName, szTTName)) {
+diff --git a/ext/patches/0133-html-script-fonts.patch b/ext/patches/0133-html-script-fonts.patch
+new file mode 100755
+index 0000000..40c0c00
+--- /dev/null
++++ b/ext/patches/0133-html-script-fonts.patch
+@@ -0,0 +1,180 @@
++ShuPDF uses separate Latin and CJK font overrides. Resolve both during measurement and painting, preserving publisher fonts for missing glyphs and unselected scripts.
++
++diff --git a/source/html/css-apply.c b/source/html/css-apply.c
++index 898b3e1..9d58471 100644
++--- a/source/html/css-apply.c
+++++ b/source/html/css-apply.c
++@@ -1320,6 +1320,8 @@ is_inheritable_property(int name)
++ 		name == PRO_COLOR ||
++ 		name == PRO_DIRECTION ||
++ 		name == PRO_FONT_FAMILY ||
+++		name == PRO_SHU_LATIN_FONT ||
+++		name == PRO_SHU_CJK_FONT ||
++ 		name == PRO_FONT_STYLE ||
++ 		name == PRO_FONT_VARIANT ||
++ 		name == PRO_FONT_WEIGHT ||
++@@ -2319,6 +2321,13 @@ fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style,
++ 		int is_bold = is_bold_from_font_weight(font_weight);
++ 		int is_italic = is_italic_from_font_style(font_style);
++ 		style->small_caps = !strcmp(font_variant, "small-caps");
+++		/* ShuPDF: keep the publisher font as the default for unselected scripts. */
+++		value = value_from_property(match, PRO_SHU_LATIN_FONT);
+++		if (value && value->type == CSS_STRING)
+++			style->latin_font = fz_load_html_font(ctx, set, value->data, is_bold, is_italic, style->small_caps);
+++		value = value_from_property(match, PRO_SHU_CJK_FONT);
+++		if (value && value->type == CSS_STRING)
+++			style->cjk_font = fz_load_html_font(ctx, set, value->data, is_bold, is_italic, style->small_caps);
++ 		value = value_from_property(match, PRO_FONT_FAMILY);
++ 		for (; value; value = value->next)
++ 		{
++diff --git a/source/html/css-parse.c b/source/html/css-parse.c
++index 46751f9..65bf2a0 100644
++--- a/source/html/css-parse.c
+++++ b/source/html/css-parse.c
++@@ -189,6 +189,8 @@ static fz_css_condition *fz_new_css_condition(fz_context *ctx, fz_pool *pool, in
++ 
++ /* SumatraPDF: properties added without regenerating css-properties.h with gperf */
++ static struct css_property_info css_extra_properties[] = {
+++	{ "shu-latin-font", PRO_SHU_LATIN_FONT },
+++	{ "shu-cjk-font", PRO_SHU_CJK_FONT },
++ 	{ "transform", PRO_TRANSFORM },
++ 	{ "transform-origin", PRO_TRANSFORM_ORIGIN },
++ };
++diff --git a/source/html/html-imp.h b/source/html/html-imp.h
++index 5433c1d..8a84037 100644
++--- a/source/html/html-imp.h
+++++ b/source/html/html-imp.h
++@@ -207,6 +207,8 @@ enum
++ 	PRO_WORD_SPACING,
++ 	PRO_TRANSFORM, /* SumatraPDF: not in css-properties.gperf, see fz_new_css_property */
++ 	PRO_TRANSFORM_ORIGIN,
+++	PRO_SHU_LATIN_FONT,
+++	PRO_SHU_CJK_FONT,
++ 
++ 	/* Number of real properties. */
++ 	NUM_PROPERTIES,
++@@ -296,6 +298,7 @@ struct fz_css_color_s
++ struct fz_css_style_s
++ {
++ 	fz_font *font;
+++	fz_font *latin_font, *cjk_font;
++ 	fz_css_number font_size;
++ 	fz_css_number width, height;
++ 	fz_css_number margin[4];
++diff --git a/source/html/html-layout.c b/source/html/html-layout.c
++index 4eef27b..6021e06 100644
++--- a/source/html/html-layout.c
+++++ b/source/html/html-layout.c
++@@ -123,6 +123,7 @@ typedef struct string_walker
++ 	const char *end;
++ 	const char *s;
++ 	fz_font *base_font;
+++	fz_font *latin_font, *cjk_font;
++ 	int script;
++ 	int language;
++ 	int small_caps;
++@@ -187,9 +188,11 @@ static fz_font *cjk_run_font(fz_context *ctx, fz_font *font, int script, int lan
++ 	return cjk ? cjk : font;
++ }
++ 
++-static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer_t *hb_buf, int rtl, fz_font *font, int script, int language, int small_caps, const char *text, int cluster_as_graphemes)
+++static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer_t *hb_buf, int rtl, const fz_css_style *style, int script, int language, int small_caps, const char *text, int cluster_as_graphemes)
++ {
++-	font = cjk_run_font(ctx, font, script, language);
+++	fz_font *font = cjk_run_font(ctx, style->font, script, language);
+++	walker->latin_font = style->latin_font;
+++	walker->cjk_font = style->cjk_font;
++ 	walker->ctx = ctx;
++ 	walker->hb_buf = hb_buf;
++ 	walker->rtl = rtl;
++@@ -237,9 +240,25 @@ static int walk_string(string_walker *walker)
++ 	while (*walker->s)
++ 	{
++ 		int c;
+++		fz_font *font = walker->base_font;
++ 
++ 		walker->s += fz_chartorune(&c, walker->s);
++-		(void)fz_encode_character_with_fallback(ctx, walker->base_font, c, walker->script, walker->language, &walker->next_font);
+++		/* Resolve per character: digits can share a run with Han text. */
+++		if (walker->latin_font || walker->cjk_font)
+++		{
+++			int script = ucdn_get_script(c);
+++			fz_font *preferred = NULL;
+++			if (c < 128 || script == UCDN_SCRIPT_LATIN || (c >= 0xa0 && c <= 0xff))
+++				preferred = walker->latin_font;
+++			else if (script == UCDN_SCRIPT_HAN || script == UCDN_SCRIPT_HANGUL ||
+++				script == UCDN_SCRIPT_HIRAGANA || script == UCDN_SCRIPT_KATAKANA ||
+++				script == UCDN_SCRIPT_BOPOMOFO || (c >= 0x3000 && c <= 0x303f) ||
+++				(c >= 0xff00 && c <= 0xffef) || (c >= 0x2010 && c <= 0x2027))
+++				preferred = walker->cjk_font;
+++			if (preferred && fz_encode_character(ctx, preferred, c))
+++				font = preferred;
+++		}
+++		(void)fz_encode_character_with_fallback(ctx, font, c, walker->script, walker->language, &walker->next_font);
++ 		if (walker->next_font != walker->font)
++ 		{
++ 			if (walker->font != NULL)
++@@ -359,7 +378,7 @@ static void measure_string_w(fz_context *ctx, fz_html_flow *node, hb_buffer_t *h
++ 	const char *s;
++ 	node->w = 0;
++ 	s = get_node_text(ctx, node);
++-	init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, s, 0);
+++	init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, node->box->style, node->script, node->markup_lang, node->box->style->small_caps, s, 0);
++ 	while (walk_string(&walker))
++ 	{
++ 		int x = 0;
++@@ -378,7 +397,7 @@ static void measure_string_w(fz_context *ctx, fz_html_flow *node, hb_buffer_t *h
++ typedef struct
++ {
++ 	const char *text;
++-	fz_font *font;
+++	fz_font *font, *latin_font, *cjk_font;
++ 	float w;
++ 	int script;
++ 	int language;
++@@ -401,7 +420,8 @@ static void measure_string_w_cached(fz_context *ctx, fz_html_flow *node, hb_buff
++ 	fz_font *font = node->box->style->font;
++ 	int rtl_small_caps = (node->bidi_level & 1) | (node->box->style->small_caps << 1);
++ 
++-	if (e->text && e->font == font && e->script == node->script && e->language == node->markup_lang &&
+++	if (e->text && e->font == font && e->latin_font == node->box->style->latin_font &&
+++		e->cjk_font == node->box->style->cjk_font && e->script == node->script && e->language == node->markup_lang &&
++ 		e->rtl_small_caps == rtl_small_caps && !strcmp(e->text, text))
++ 	{
++ 		node->w = e->w * em;
++@@ -413,6 +433,8 @@ static void measure_string_w_cached(fz_context *ctx, fz_html_flow *node, hb_buff
++ 		return;
++ 	e->text = text;
++ 	e->font = font;
+++	e->latin_font = node->box->style->latin_font;
+++	e->cjk_font = node->box->style->cjk_font;
++ 	e->w = node->w / em;
++ 	e->script = node->script;
++ 	e->language = node->markup_lang;
++@@ -864,7 +886,7 @@ static void break_word_for_overflow_wrap(fz_context *ctx, fz_html_flow *node, la
++ 	if ((node->bidi_level & 1) == 0)
++ 	{
++ 		/* Left 2 Right */
++-		init_string_walker(ctx, &walker, hb_buf, 0 /* L2R */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
+++		init_string_walker(ctx, &walker, hb_buf, 0 /* L2R */, node->box->style, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
++ 		while (walk_string(&walker))
++ 		{
++ 			unsigned int i;
++@@ -914,7 +936,7 @@ static void break_word_for_overflow_wrap(fz_context *ctx, fz_html_flow *node, la
++ 	else
++ 	{
++ 		/* Right 2 Left */
++-		init_string_walker(ctx, &walker, hb_buf, 1 /* R2L */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
+++		init_string_walker(ctx, &walker, hb_buf, 1 /* R2L */, node->box->style, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
++ 		while (walk_string(&walker))
++ 		{
++ 			unsigned int i;
++@@ -3847,7 +3869,7 @@ static int draw_flow_box(fz_context *ctx, fz_html_box *box, float page_top, floa
++ 				trm.f = y - page_top;
++ 
++ 				s = get_node_text(ctx, node);
++-				init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, style->font, node->script, node->markup_lang, style->small_caps, s, 0);
+++				init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, style, node->script, node->markup_lang, style->small_caps, s, 0);
++ 				while (walk_string(&walker))
++ 				{
++ 					float node_scale = node->box->s.layout.em / walker.scale;

@@ -1,4 +1,4 @@
-"""Apply the complete P1 through ShuPDF 1.0.4 patch to the matching upstream tree."""
+"""Apply the complete P1 through ShuPDF 1.0.5-preview8 patch to the matching upstream tree."""
 from pathlib import Path
 import sys, subprocess, shutil
 here=Path(__file__).resolve().parent

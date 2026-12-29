@@ -33,4 +33,4 @@ subprocess.run([sys.executable, str(root / "apply.py"), str(source)], check=True
 catalog.parent.mkdir(exist_ok=True)
 catalog.write_bytes(data)
 subprocess.run([sys.executable, str(root / "pack-cn.py")], check=True)
-print("ShuPDF 1.0.4 source ready")
+print("ShuPDF 1.0.5-preview8 source ready")
